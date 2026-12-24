@@ -14,7 +14,6 @@ const fresh = () => newRun({run:1, source:'sample', wallets})
 const total = (entries, fn) => entries.reduce((n,e) => n + fn(e),0)
 const from = what => rows.filter(e => e.what === what)
 const paid = from('paid')
-const isPurchase = e => e.invoice && ['request','checked','paid','delivered'].includes(e.what)
 
 // Run each assertion once against the real implementation and once with a
 // particular fault injected. --break NAME runs that fault as an uncaught test.
@@ -30,22 +29,144 @@ function check(name, test) {
 check('overlap', fault => {
   const active = new Map()
   let peak = 0, duringPayout = false
-  for (const {at,e} of plan) {
-    for (const [id,p] of active) if (p.end <= at) active.delete(id)
-    if (e.what === 'payout' && active.size) duringPayout = true
-    if (isPurchase(e)) {
+  for (const {e} of plan) {
+    if (e.what === 'payout') {
+      active.delete(e.invoice)
+      if (active.size) duringPayout = true
+    }
+    if (e.what === 'paid') {
       if (fault) active.clear()
-      active.set(e.invoice,piece(e,at))
-      peak = Math.max(peak, new Set([...active.values()].map(p => p.e.buyer ?? p.e.who)).size)
+      active.set(e.invoice,e.who)
+      assert.ok(active.size <= 4)
+      peak = Math.max(peak, new Set(active.values()).size)
     }
   }
-  assert.ok(peak >= 3,'Three different buyers must be in motion together')
+  assert.ok(peak >= 3,'Three different buyers must have purchases in progress together')
   assert.ok(duringPayout)
-  for (const payout of from('payout')) {
-    const steps = plan.filter(x => x.e.invoice === payout.invoice)
-    const delivery = steps.find(x => x.e.what === 'delivered')
-    assert.ok(steps.at(-1).at > piece(delivery.e,delivery.at).end)
+  assert.equal(active.size,0)
+})
+
+const travels = e => !['block','confirmation'].includes(e.what)
+check('travel', fault => {
+  for (const phone of [false,true]) {
+    const board = layout(phone)
+    for (const e of events.filter(travels)) {
+      const {points,start,arrival} = board.motion(e,1234,false)
+      let distance = 0
+      for (let i=1;i<points.length;i++) {
+        distance += Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1])
+      }
+      const expected = Math.max(1500,distance / 140 * 1000)
+      assert.ok(Math.abs(arrival-start-(fault?2000:expected))<1e-6,e.what)
+    }
   }
+})
+
+// Drive the same source and control methods used by SSE, including time spent paused.
+function replay() {
+  let now = 0, timer
+  const log = []
+  const stream = sample.open(e => log.push({at:now,e}), {
+    now:()=>now,
+    set(fn,ms) { timer = {fn,at:now+ms} },
+    clear() { timer = null }
+  })
+  function until(end) {
+    while (timer && timer.at <= end) {
+      now = timer.at
+      timer.fn()
+    }
+    now = end
+  }
+  return {log,until,...stream}
+}
+
+check('depth', fault => {
+  const state = fresh()
+  const paidOut = new Set()
+  for (const e of events) {
+    if (e.what==='confirmation' && e.count===3 && fault) continue
+    if (e.what==='payout') {
+      const steps = state.payments.get(paymentKey(e))
+      assert.deepEqual(steps.filter(s=>s.what==='confirmation').map(s=>s.count),[1,2,3])
+      paidOut.add(e.invoice)
+    }
+    assert.ok(apply(state,e))
+    if (e.what==='paid') {
+      const payout = events.find(p=>p.what==='payout' && p.invoice===e.invoice)
+      assert.equal(apply(state,payout),false)
+      assert.equal(state.waiting.get(e.invoice).status,'Waiting for block')
+    }
+  }
+  assert.equal(paidOut.size,from('payout').length)
+  assert.equal(state.waiting.size,0)
+  assert.throws(()=>schedule(rows.map(e=>e.what==='payout'?{...e,t:e.t-1}:e)),/before confirmation/)
+})
+
+check('intervals', fault => {
+  const run = replay()
+  run.until(plan.at(-1).at)
+  run.close()
+  for (const payout of from('payout')) {
+    const steps = run.log.filter(s=>s.e.invoice===payout.invoice)
+    const payment = steps.findLast(s=>s.e.what==='paid')
+    const sent = steps.find(s=>s.e.what==='payout')
+    if (fault) sent.at -= 1000
+    assert.equal(sent.at-payment.at,86000)
+    for (const {at,e} of steps.filter(s=>['paid','underpaid','delivered','payout'].includes(s.e.what))) {
+      assert.equal(at-payment.at,(e.t-payment.e.t)*1000)
+    }
+    const delivery = steps.find(s=>s.e.what==='delivered')
+    assert.equal(delivery.at,payment.at)
+    assert.equal(describe(delivery.e),'Delivered when the payment was seen')
+  }
+  // A later row must move the event by the same amount, even with identical routes.
+  const later = schedule(rows.slice(0,3).map(e=>e.what==='payout'?{...e,t:e.t+7}:e))
+  assert.equal(later.at(-1).at-later.find(s=>s.event.what==='paid').at,93000)
+})
+
+check('blocks', fault => {
+  const run = replay()
+  run.until(1234)
+  run.control('buy','newspaper')
+  run.until(plan.at(-1).at)
+  run.close()
+  let pulse, count = 0
+  const payments = new Map()
+  for (const {e,at} of run.log) {
+    const key = paymentKey(e)
+    if (e.what==='paid') payments.set(key,at)
+    if (e.what==='block') {
+      if (pulse) assert.equal(at-pulse.at,25000)
+      pulse = {at,block:e.block}
+    }
+    if (e.what==='confirmation') {
+      assert.equal(e.required,3)
+      assert.equal(e.block,pulse.block)
+      assert.equal(fault?at+1:at,pulse.at)
+      assert.equal(at-payments.get(key),[36000,61000,86000][e.count-1])
+      count++
+    }
+    if (e.what==='payout') assert.equal(at-payments.get(key),86000)
+  }
+  assert.equal(count,3*(from('payout').length+1))
+})
+
+check('pause', fault => {
+  const run = replay()
+  const first = plan.find(s=>s.e.what==='confirmation').at
+  run.until(first-1)
+  const before = run.log.length
+  if (!fault) run.control('pause')
+  run.until(first+59999)
+  assert.equal(run.log.length,before)
+  run.control('resume')
+  run.until(first+60000)
+  assert.deepEqual(run.log.slice(before,before+2).map(s=>s.e.what),['block','confirmation'])
+  run.until(first+110000)
+  const sent = run.log.find(s=>s.e.what==='payout')
+  assert.equal(sent.at-run.log.find(s=>s.e.what==='paid').at,86000+60000)
+  run.close()
 })
 
 check('refusal', fault => {
@@ -53,7 +174,7 @@ check('refusal', fault => {
   assert.equal(refused.length,from('refused').length)
   for (const e of refused) {
     for (const step of events.filter(x => paymentKey(x)===paymentKey(e))) {
-      assert.notEqual(fault ? 'coin' : piece(step,0).kind,'coin')
+      assert.notEqual(fault ? 'coin' : piece(step,0,0).kind,'coin')
       for (const phone of [false,true]) {
         const board = layout(phone)
         assert.deepEqual(board.route(step).at(-1),board.positions['wallet-'+e.who])
@@ -74,10 +195,7 @@ class Node {
     for (const child of this.children) { yield child; yield* child.descendants() }
   }
 }
-check('delivery', fault => {
-  const visitor = shops.flatMap(site => schedule(sampleWallet.buy(site),site).map(step=>step.event))
-  const input = [...events,...visitor]
-  assert.equal(input.filter(e=>e.what==='delivered').length,from('delivered').length+shops.length)
+function renderMaps(test) {
   let frame
   globalThis.document = {createElementNS:()=>new Node()}
   globalThis.requestAnimationFrame = fn => {frame=fn;return 1}
@@ -86,42 +204,85 @@ check('delivery', fault => {
     for (const phone of [false,true]) for (const reduced of [false,true]) {
       globalThis.matchMedia = query => ({matches:query.includes('reduce') ? reduced : phone})
       const board = layout(phone), root = new Node(), map = city(root,()=>{})
-      const at = ([x,y]) => 'translate('+x+' '+y+')'
-      const cargo = () => [...root.descendants()].find(n=>n['data-kind']==='delivery')
-      const label = () => [...root.descendants()].find(n=>n.textContent?.startsWith('Received:'))
-      map.play(true)
-      for (const e of input) {
-        const rendered = fault && e.what==='delivered' ? {...e,buyer:'person'} : e
-        map.add(rendered)
-        if (e.what!=='delivered') {
-          assert.ok(!label() && !cargo())
-          map.clear()
-          continue
-        }
-        const payer = input.find(p=>p.what==='paid' && paymentKey(p)===paymentKey(e))
-        assert.equal(e.to,payer.who)
-        const buyer = at(board.positions[payer.who])
-        const {arrival} = board.motion(rendered,0,reduced)
-        frame(0)
-        if (!reduced) {
-          assert.equal(cargo().transform,at(board.positions[e.who]))
-          assert.ok(arrival>2000)
-          frame(arrival-1)
-          assert.ok(!label())
-        } else assert.equal(arrival,0)
-        for (const t of [arrival+1,arrival+999]) {
-          frame(t)
-          assert.equal(cargo().transform,buyer)
-          assert.equal(label()?.textContent,'Received: '+items[e.item])
-          assert.equal(label().parent.transform,buyer)
-        }
-        frame(arrival+1001)
-        assert.ok(!label() && !cargo())
-      }
+      test({board,root,map,reduced,frame:t=>frame?.(t)})
     }
   } finally {
     for (const key of ['document','matchMedia','requestAnimationFrame','cancelAnimationFrame']) delete globalThis[key]
   }
+}
+
+check('pulse', fault => {
+  renderMaps(({map,root,frame}) => {
+    const state = fresh()
+    const network = [...root.descendants()].find(n=>n['aria-label']?.startsWith('Zcash network'))
+    const ring = [...network.descendants()].find(n=>n.opacity===0)
+    const shows = text => [...network.descendants()].some(n=>n.textContent?.includes(text))
+    map.play(true)
+    for (const e of events) {
+      assert.ok(apply(state,e))
+      if (!fault || e.what!=='block') map.add(e,state.waiting)
+      if (e.what==='paid' && state.waiting.size===1) assert.ok(shows('Waiting for block'))
+      if (e.what==='confirmation' && e.invoice===paid[0].invoice) {
+        assert.ok(shows(e.count+' of 3'))
+        assert.equal(ring.opacity,1)
+      }
+      if (e.what==='payout') break
+    }
+    assert.ok(shows('3 pending') && shows('3 of 3'))
+    frame(0)
+    frame(500)
+    map.play(false)
+    frame(60000)
+    assert.equal(ring.opacity,.75)
+    assert.ok(shows('3 of 3'))
+    map.play(true)
+    frame(60000)
+    frame(63000)
+    assert.equal(ring.opacity,0)
+    assert.ok(shows('2 of 3'))
+    map.clear()
+    assert.ok(!shows('pending') && !shows('2 of 3'))
+  })
+})
+
+check('delivery', fault => {
+  const visitor = shops.flatMap(site => schedule(sampleWallet.buy(site),site).map(step=>step.event))
+  const input = [...events,...visitor]
+  assert.equal(input.filter(e=>e.what==='delivered').length,from('delivered').length+shops.length)
+  renderMaps(({map,root,board,reduced,frame}) => {
+    const at = ([x,y]) => 'translate('+x+' '+y+')'
+    const cargo = () => [...root.descendants()].find(n=>n['data-kind']==='delivery')
+    const label = () => [...root.descendants()].find(n=>n.textContent?.startsWith('Received:'))
+    map.play(true)
+    for (const e of input) {
+      const rendered = fault && e.what==='delivered' ? {...e,buyer:'person'} : e
+      map.add(rendered)
+      if (e.what!=='delivered') {
+        assert.ok(!label() && !cargo())
+        map.clear()
+        continue
+      }
+      const payer = input.find(p=>p.what==='paid' && paymentKey(p)===paymentKey(e))
+      assert.equal(e.to,payer.who)
+      const buyer = at(board.positions[payer.who])
+      const {arrival} = board.motion(rendered,0,reduced)
+      frame(0)
+      if (!reduced) {
+        assert.equal(cargo().transform,at(board.positions[e.who]))
+        assert.ok(arrival>2000)
+        frame(arrival-1)
+        assert.ok(!label())
+      } else assert.equal(arrival,0)
+      for (const t of [arrival+1,arrival+999]) {
+        frame(t)
+        assert.equal(cargo().transform,buyer)
+        assert.equal(label()?.textContent,'Received: '+items[e.item])
+        assert.equal(label().parent.transform,buyer)
+      }
+      frame(arrival+1001)
+      assert.ok(!label() && !cargo())
+    }
+  })
 })
 
 function account(input) {
@@ -263,8 +424,9 @@ check('cleanup', fault => {
       run=e.run
     } else if (run<=10) {
       count++
+      if (!travels(e)) return
       for (const board of boards) assert.ok(board.route(e).flat().every(Number.isFinite))
-      const p = piece(e,now)
+      const p = boards[0].motion(e,now,false)
       active.add(p)
       mounted.add(p)
     }

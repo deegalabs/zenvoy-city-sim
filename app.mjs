@@ -10,6 +10,8 @@ const el = (parent, tag, text, cls) => {
   return node
 }
 const paths = {
+  block:'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10',
+  confirmation:'M4 12l4 4L18 6M12 16l2 2 8-9',
   request:'M5 11a7 7 0 1 1 14 0 7 7 0 1 1-14 0M16 16l5 5',
   checked:'m5 12 5 5 9-10', paid:'M5 19 19 5M6 5h13v13',
   payout:'M19 5 5 19M5 6v13h13', refused:'m6 6 12 12M18 6 6 18',
@@ -34,14 +36,17 @@ const latest = $('#events')
 const feed = new EventSource('/events')
 const running = () => Boolean(session) && !paused && !document.hidden
 
-function eventRow(parent,e,interactive=true) {
+function eventRow(parent,e,interactive=true,status) {
   const row = el(parent, interactive?'button':'div',undefined,'row')
   const color = tone(e.what)
   el(row,'span',undefined,'symbol '+color).append(icon(paths[e.what]))
   const info = el(row,'span')
   const actor = e.visitor && e.who==='person' ? 'You' : names[e.who] ?? e.who
-  el(info,'b',e.what==='delivered' ? actor+' ' : actor)
-  el(info,'span',describe(e), color)
+  el(info,'b',status ? actor+' → '+names[e.site] : actor)
+  el(info,'span',status ?? describe(e), color)
+  if (status) el(info,'small',paymentKey(e)+' · '+zec(e.zec))
+  if (e.what==='confirmation' && interactive) el(info,'small',paymentKey(e))
+  if (e.what==='delivered' && parent===content) el(info,'small',items[e.item]+' → '+names[e.buyer])
   if (interactive) {
     if (parent===content && e.clock) el(info,'small',e.clock)
     row.append(icon('m9 6 6 6-6 6'))
@@ -127,6 +132,11 @@ function details() {
     head('Run history')
     note('Run '+state.run+' · Latest first')
     rows(state.events)
+  } else if (target==='zcash') {
+    head(names.zcash)
+    if (state.block != null) field('Latest block',state.block)
+    field('Pending payments',state.waiting.size,'gold')
+    for (const {paid,status} of state.waiting.values()) eventRow(content,paid,true,status)
   } else if (target) {
     head(names[target])
     const shop = state.stores[target]
@@ -171,6 +181,7 @@ function details() {
     if (first.site) note((first.visitor?'You':names[first.who])+' → '+names[first.site])
     if (first.clock) note('Run time · '+first.clock)
     if (first.invoice) field('Invoice',first.invoice)
+    if (state.waiting.has(payment)) field('Confirmations',state.waiting.get(payment).status,'gold')
     if (first.visitor) note('Sample event added by you.')
     el(content,'h3',first.item?'Payment steps':'Event details')
     for (const e of steps) eventRow(content,e,false)
@@ -194,9 +205,10 @@ function receive(e) {
     latest.replaceChildren()
     state = newRun(e)
     write($('#label'),labels[e.source])
+    $('#timing').hidden = e.source !== 'sample'
   } else {
     if (!apply(state,e)) return
-    map.add(e)
+    map.add(e,state.waiting)
     // Leave an inspected payment alone while unrelated events arrive.
     const view = stack.at(-1)
     if (view?.payment != null && view.payment !== paymentKey(e)) {

@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs'
-import {agents, shops, duration} from './model.mjs'
+import {agents, shops} from './model.mjs'
 
 const read = name => readFileSync(new URL('./data/out/' + name, import.meta.url), 'utf8')
 export const rows = read('events.jsonl').trim().split('\n').map(line =>
@@ -34,39 +34,82 @@ export const sampleWallet = {
   }
 }
 
-// Compress idle gaps. Derive request and approval only from a recorded
-// decision. Delivery and settlement each require their own input row.
-export function schedule(input, group) {
-  const queue = [], starts = new Map()
-  let cursor = 0
+// The generator owns the network parameters (seconds). Replay time is in ms.
+const {firstBlock, blockInterval, confirmations} = summary.network
+const period = blockInterval * 1000
+const depthTime = (firstBlock + (confirmations - 1) * blockInterval) * 1000
+const lead = 14000 // synthetic request and wallet steps before a recorded decision
+const firstPulse = (lead + firstBlock * 1000) % period || period
+const pulseAt = block => firstPulse + (block - 1) * period
+const blockAt = at => 1 + (at - firstPulse) / period
+const paymentSlot = earliest => lead + Math.ceil((earliest - lead) / period) * period
+
+// Align full payments to one block clock. Within each invoice, translate
+// all recorded times by a single offset, including any earlier instalment.
+function purchases(input, group, start) {
+  const queue = [], starts = new Map(), full = new Map()
   const add = (at, event) => queue.push({at, event})
+  for (const row of input) if (row.what === 'paid') full.set(row.invoice ?? group, row)
+  let cursor = start
   for (const [i,row] of input.entries()) {
     const {what, who, site, item, invoice, t, clock} = row
     const key = invoice ?? group ?? i
     const e = {...row, group:key}
     const request = {what:'request', who, site, item, invoice, group:key, t, clock}
     if (what === 'paid') {
-      starts.set(key, cursor)
-      add(cursor, request)
-      add(cursor + duration.request, {...request, what:'checked'})
-      add(cursor + duration.request + duration.checked, e)
-      cursor += i < 24 ? 650 : 1600
+      const final = full.get(key)
+      if (!starts.has(key)) {
+        const span = ((final.t ?? 0) - (t ?? 0)) * 1000
+        const at = paymentSlot(cursor + lead + span)
+        starts.set(key, {at, t:final.t, who})
+        cursor = at - span - lead + 10000
+      }
+      const origin = starts.get(key)
+      const at = t == null ? origin.at : origin.at + (t - origin.t) * 1000
+      add(t == null ? start : at - lead, request)
+      add(at - 4000, {...request, what:'checked'})
+      add(at, e)
+      if (row === final) {
+        const first = blockAt(at + firstBlock * 1000)
+        for (let count = 1; count <= confirmations; count++) {
+          const block = first + count - 1
+          add(pulseAt(block), {what:'confirmation', who:'zcash', invoice, group:key,
+            block, count, required:confirmations})
+        }
+      }
     } else if (['delivered','underpaid','payout'].includes(what)) {
-      const sent = starts.get(key) + duration.request + duration.checked + duration.paid
-      const buyer = what === 'payout' ? undefined : row.to ?? input[i-1].who
-      add(sent + (what === 'payout' ? duration.delivered + 1700 : 0), {...e, buyer})
-      // Keep both instalments of the same invoice causally ordered.
-      if (what === 'underpaid') cursor = sent + duration.underpaid
+      const origin = starts.get(key)
+      const payout = what === 'payout'
+      const offset = t == null ? (payout ? depthTime : 0) : (t - origin.t) * 1000
+      if (payout && offset < depthTime) {
+        throw Error('Payout before confirmation depth for ' + key)
+      }
+      add(origin.at + offset, payout ? e : {...e, buyer:row.to ?? origin.who})
     } else if (what === 'refused') {
       add(cursor, {...request, walletOnly:true})
-      add(cursor + duration.request, e)
-      cursor += row.why === 'hijacked' && row.reason !== 'DomainNotAllowed' ? 600 : 1500
+      add(cursor + 2000, e)
+      cursor += row.why === 'hijacked' ? 2500 : 10000
     } else {
       add(cursor, e)
-      cursor += 1800
+      cursor += 10000
     }
   }
-  return queue.sort((a,b) => a.at-b.at)
+  return queue
+}
+
+// Emit a pulse even on empty blocks. For ties, the block precedes its
+// confirmations, and those precede any payouts on that block.
+function order(queue, lastBlock = 0) {
+  const end = Math.max(...queue.map(step => step.at))
+  for (let block = lastBlock + 1; pulseAt(block) <= end; block++) {
+    queue.push({at:pulseAt(block), event:{what:'block', who:'zcash', block}})
+  }
+  const priority = {block:0, confirmation:1}
+  return queue.sort((a,b) => a.at-b.at || (priority[a.event.what] ?? 2) - (priority[b.event.what] ?? 2))
+}
+
+export function schedule(input, group) {
+  return order(purchases(input, group, 0))
 }
 
 export const sample = {
@@ -92,7 +135,7 @@ export const sample = {
       while (queue.length && queue[0].at <= elapsed) {
         send({...queue.shift().event, run, seq:++seq})
       }
-      timer = clock.set(tick, queue.length ? queue[0].at - elapsed : 3000)
+      timer = clock.set(tick, queue.length ? queue[0].at - elapsed : 12000)
     }
     reset()
     tick()
@@ -116,10 +159,11 @@ export const sample = {
             available -= cost
           }
           const at = elapsed + clock.now() - last
-          for (const step of schedule(events, 'visitor-' + ++visitor)) {
-            queue.push({at:at + step.at, event:{...step.event, visitor:true}})
+          const lastBlock = queue.findLast(s => s.event.what === 'block')?.event.block ?? Math.floor(blockAt(at))
+          for (const step of purchases(events, 'visitor-' + ++visitor, at)) {
+            queue.push({at:step.at, event:{...step.event, visitor:true}})
           }
-          queue.sort((a,b) => a.at-b.at)
+          order(queue, lastBlock)
           tick()
         }
       }

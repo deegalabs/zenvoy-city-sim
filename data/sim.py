@@ -132,6 +132,7 @@ checks["each shop received dollars for exactly what it delivered"] = all(s.usd =
 z = lambda n: f"{n/ZEC:.6f}"
 hijack = [e for e in events if e["what"] == "paid" and e.get("why") == "hijacked"]
 summary = dict(
+    network=dict(firstBlock=MINED, blockInterval=BLOCK, confirmations=DEPTH),
     agents=[dict(name=a.name, told=a.told, start=z(a.start), given=z(a.given), spent=z(a.start + a.given - a.zec), end=z(a.zec), payments=len(a.ledger),
                  limit=z(a.daily), refused={r: a.refused.count(r) for r in dict.fromkeys(a.refused)}) for a in agents],
     person=dict(start=z(person.start), end=z(person.zec)),

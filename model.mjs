@@ -7,6 +7,7 @@ export const labels = {
 export const agents = ['news-agent', 'data-agent', 'support-agent']
 export const shops = ['newspaper', 'data-shop', 'translator']
 export const names = {
+  zcash: 'Zcash network',
   'news-agent': 'News agent', 'data-agent': 'Data agent', 'support-agent': 'Support agent',
   newspaper: 'Newspaper', 'data-shop': 'Data shop', translator: 'Translator',
   person: 'A person', visitor: 'Visitor', scammer: 'Scammer', owner: 'Owner', 'scam-site': 'Scam site'
@@ -27,13 +28,20 @@ export function newRun({run, source, wallets, offers}) {
   const buyers = Object.fromEntries(wallets.map(w => [w.name, {...w, used: 0, ledger: []}]))
   const stores = Object.fromEntries(shops.map(k => [k, {sales: 0, zec: 0, usd: 0n}]))
   return {run, source, offers, buyers, stores, events: [], payments: new Map(), seen: new Set(),
+    waiting: new Map(), block: null,
     sales: 0, zec: 0, usd: 0n, refusals: 0, time: 0}
 }
 
 export function apply(state, e) {
   if (state.run !== e.run || state.seen.has(e.seq)) return false
+  const key = paymentKey(e)
+  const steps = state.payments.get(key) ?? []
+  // A premature payout cannot move a piece or credit the till. Allow a retry.
+  if (e.what === 'payout' && !steps.some(s => s.what === 'confirmation' &&
+      s.seq < e.seq && s.count > 0 && s.count === s.required)) return false
   state.seen.add(e.seq)
   state.events.unshift(e)
+  if (e.what === 'block') state.block = e.block
   const buyer = state.buyers[e.who]
   if (e.what === 'paid') {
     buyer.balance -= e.zec + e.fee
@@ -57,16 +65,21 @@ export function apply(state, e) {
     w.ledger = w.ledger.filter(entry => entry.t > state.time - 86400)
     w.used = w.ledger.reduce((sum, entry) => sum + entry.cost, 0)
   }
-  const key = paymentKey(e)
-  if (!state.payments.has(key)) state.payments.set(key, [])
-  const steps = state.payments.get(key)
+  state.payments.set(key, steps)
   steps.push(e)
   steps.sort((a,b) => a.seq - b.seq)
+  const last = steps.findLast(s => ['paid','underpaid','confirmation','payout'].includes(s.what))
+  if (last?.what === 'paid' || last?.what === 'confirmation') {
+    const paid = steps.findLast(s => s.what === 'paid')
+    if (paid) state.waiting.set(key, {paid, status:confirmationText(last)})
+  } else state.waiting.delete(key)
   return true
 }
 
-export const paymentKey = e => e.invoice ?? e.group ?? e.seq
+export const paymentKey = e => e.what === 'block' ? 'block-' + e.block : e.invoice ?? e.group ?? e.seq
+export const confirmationText = e => e.what === 'confirmation' ? e.count+' of '+e.required : 'Waiting for block'
 export const tone = what => ({
+  block:'gold', confirmation:'gold',
   paid:'gold', funded:'gold', checked:'gold', payout:'blue', refused:'red', delivered:'delivery'
 })[what] ?? ''
 
@@ -76,7 +89,9 @@ export function describe(e) {
     case 'request': return 'Requested ' + (item === 'article' ? 'an ' : 'a ') + item
     case 'checked': return e.who === 'person' ? 'Approved in NoirWallet' : 'Zenvoy402 checked the rules'
     case 'paid': return 'Sent ' + zec(e.zec)
-    case 'delivered': return 'delivered ' + (item === 'article' ? 'an ' : 'a ') + item + ' to ' + names[e.buyer]
+    case 'delivered': return 'Delivered when the payment was seen'
+    case 'block': return 'Block ' + e.block
+    case 'confirmation': return confirmationText(e) + ' · Block ' + e.block
     case 'payout': return 'Received ' + dollars(e.usd) + ' in test dollars'
     case 'refused': return 'Refused · ' + (rules[e.reason] ?? e.reason)
     case 'funded': return 'Gave ' + zec(e.zec) + ' to ' + names[e.to]
@@ -87,13 +102,8 @@ export function describe(e) {
   }
 }
 
-// A separate travel interval for every accepted step. Nothing advances on a timer
-// without an event. The view owns the clock so it can freeze all pieces together.
-export const duration = {
-  request: 1400, checked: 1000, paid: 2200, delivered: 5000, payout: 2400,
-  refused: 1700, funded: 2200, message: 1900, paused: 1800, cancelled: 1600, underpaid: 1800
-}
-export function piece(e, start, travelMs = duration[e.what]) {
+// Travel is purely visual. A delivery stays at its destination for one second.
+export function piece(e, start, travelMs) {
   const kind = {request:'ask', checked:'check', paid:'coin', delivered:'delivery', payout:'usd',
     funded:'coin', refused:'stop', message:'page', paused:'pause', cancelled:'cancel', underpaid:'ask'}[e.what]
   const arrival = start + travelMs

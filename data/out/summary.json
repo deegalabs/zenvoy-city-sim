@@ -1,4 +1,9 @@
 {
+ "network": {
+  "firstBlock": 36,
+  "blockInterval": 25,
+  "confirmations": 3
+ },
  "agents": [
   {
    "name": "news-agent",

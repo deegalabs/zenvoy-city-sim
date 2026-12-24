@@ -1,4 +1,4 @@
-import {agents, shops, names, items, rules, duration, piece, advance} from './model.mjs'
+import {agents, shops, names, items, rules, piece, advance, confirmationText} from './model.mjs'
 
 const people = [...agents,'person']
 const wallet = owner => 'wallet-' + owner
@@ -96,9 +96,7 @@ export function layout(phone) {
   function motion(e,start,reduced) {
     const points = route(e)
     const {length,position} = travel(points)
-    // The replay reserves the longest trip before scheduling a payout.
-    const ms = e.what !== 'delivered' ? duration[e.what] : reduced ? 0 :
-      Math.min(duration.delivered, length * 1000 / (phone ? 240 : 380))
+    const ms = reduced ? 0 : Math.max(1500, length * 1000 / 140)
     return {...piece(e,start,ms),points,position}
   }
   return {positions,paths,route,motion}
@@ -124,6 +122,7 @@ export function city(root, select) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const pieces = new Set()
   let board, tracks, cargo, arrivals, phone, now=0, frame, last, playing=false
+  let network, pulse, badge, waiting = new Map(), pulseEnd = 0, confirmed, confirmedEnd = 0
   const line = (points,color,type,layer=tracks) => {
     const g = svg('g',{},layer)
     // Align the dashes along shared sections of the request paths.
@@ -158,6 +157,22 @@ export function city(root, select) {
     const label = svg('text',{y:offset,class:'name'},g,title)
     if (ending) svg('tspan',{fill:gold},label,ending)
     if (sub) svg('text',{y:offset+(phone?15:21),class:'sub'},g,sub)
+    return {g,label}
+  }
+  function showWaiting() {
+    badge.replaceChildren()
+    const status = confirmed ?? waiting.values().next().value?.status
+    const count = waiting.size+' pending'
+    network.g.setAttribute('aria-label',names.zcash+' · '+count+(status?' · '+status:''))
+    if (phone) network.label.textContent = waiting.size ? 'Zcash · '+count : 'Zcash'
+    if (!status) return
+    const width = phone ? 118 : 192, height = phone ? 20 : 29
+    function tag(y, text, fill) {
+      svg('rect',{x:-width/2,y:y-height/2,width,height,rx:6,fill:'#171a21',stroke:fill},badge)
+      svg('text',{y:y+(phone?4:6),fill,'font-size':phone?12:18,'font-weight':600},badge,text)
+    }
+    if (waiting.size && !phone) tag(132,count,gold)
+    tag(phone?76:165,status,confirmed?mint:gold)
   }
   function draw() {
     phone = compact.matches
@@ -172,7 +187,10 @@ export function city(root, select) {
       object(wallet(owner),person?'phone':'wallet',phone ? 0.48:.72,phone?55:79,person?'NoirWallet':'Zenvoy',person?'':'402',owner)
     }
     object('scammer','terminal',phone ? 0.4:.55,phone?55:78,'Scammer')
-    object('zcash','zcash',phone ? 0.50:.88,phone?59:106,phone?'Zcash':'Zcash network')
+    network = object('zcash','zcash',phone ? 0.50:.88,phone?59:106,phone?'Zcash':names.zcash,null,'zcash')
+    pulse = svg('circle',{stroke:gold,'stroke-width':4,opacity:0,'pointer-events':'none'},network.g)
+    badge = svg('g',{},network.g)
+    showWaiting()
     object('pay','service',phone ? 0.49:.93,phone?59:99,'Zenvoy','Pay',null,'Shared service')
     object('bnb','account',phone ? 0.46:.75,phone?59:83,phone?'BNB Chain':'BNB Chain testnet',null,null,phone?'Testnet':'')
     for (const site of shops) {
@@ -231,6 +249,13 @@ export function city(root, select) {
   }
   function remove(p) { p.node.remove(); p.line?.remove() }
   function paint() {
+    const intensity = Math.max(0,(pulseEnd-now)/2000)
+    pulse.setAttribute('opacity',intensity)
+    pulse.setAttribute('r',(phone?39:74)*(reduced.matches ? 1 : 1.3-.3*intensity))
+    if (confirmed && now >= confirmedEnd) {
+      confirmed = undefined
+      showWaiting()
+    }
     let changed = false
     advance(pieces,now,(p,f) => {
       const [x,y] = p.position(f)
@@ -245,17 +270,23 @@ export function city(root, select) {
     })
     if (changed) showArrivals()
   }
+  function active() { return pieces.size || now < pulseEnd || confirmed }
   function animate(t) {
     if (last !== undefined) now += t-last
     last = t
     paint()
-    if (pieces.size) frame = requestAnimationFrame(animate)
+    if (active()) frame = requestAnimationFrame(animate)
     else { frame = undefined; last = undefined }
   }
   function clear() {
     for (const p of pieces) remove(p)
     arrivals.replaceChildren()
     pieces.clear()
+    waiting = new Map()
+    pulseEnd = 0
+    confirmed = undefined
+    showWaiting()
+    paint()
     cancelAnimationFrame(frame)
     frame = last = undefined
   }
@@ -271,7 +302,21 @@ export function city(root, select) {
   }
   return {
     clear,
-    add(e) {
+    add(e,pending) {
+      if (e.what === 'block') pulseEnd = now + 2000
+      if (e.what === 'confirmation' && e.count === e.required) {
+        confirmed = confirmationText(e)
+        confirmedEnd = now + 3000
+      }
+      if (pending && ['paid','underpaid','confirmation','payout'].includes(e.what)) {
+        waiting = pending
+        showWaiting()
+      }
+      if (e.what === 'block' || e.what === 'confirmation') {
+        paint()
+        if (playing && active() && !frame) frame = requestAnimationFrame(animate)
+        return
+      }
       if (reduced.matches && e.what!=='delivered') return
       if (e.what === 'refused') {
         for (const prior of pieces) {
@@ -291,7 +336,7 @@ export function city(root, select) {
       playing = on
       cancelAnimationFrame(frame)
       frame = last = undefined
-      if (on && pieces.size) frame = requestAnimationFrame(animate)
+      if (on && active()) frame = requestAnimationFrame(animate)
     }
   }
 }
