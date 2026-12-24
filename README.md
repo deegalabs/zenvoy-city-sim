@@ -1,7 +1,7 @@
 # Zenvoy simulator
 
-A small city where AI agents and a person buy from three shops, and a hijacked agent is refused by its own wallet.
-It is a simulation: no real payment happens here.
+A small city where scripted AI agents and visitors buy from three shops, all at once, first with sample data and then on testnet. Every movement on the page comes from an event;
+the page always names its source (sample data, live testnet or a recording). The film-like scene script in `design/` is superseded.
 
 - `design/`: the approved screens (open any file in a browser) and the generator that drew them in `design/source/`.
 - `design/preview.html`: a rough moving version.
