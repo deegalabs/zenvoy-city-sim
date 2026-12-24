@@ -32,20 +32,22 @@ h1 span { border-left:1px solid var(--line); padding-left:17px; margin-left:8px;
 #connection { display:block; color:white }
 .actions { gap:10px }
 button {
-  border:1px solid #454b57; border-radius:10px; background:var(--raised); color:var(--fg);
+  border:1px solid #828b9c; border-radius:10px; background:none; color:var(--fg);
   font:600 15px/1.25 "DM Sans",Arial,sans-serif; padding:0 16px; min-height:44px;
-  gap:9px; justify-content:center; cursor:pointer
+  gap:8px; justify-content:center; cursor:pointer
 }
-.icon { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; width:19px; height:19px; flex:none }
-button:hover { background:#303642 }
+.icon { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; width:18px; height:18px; flex:none }
+button:hover { background:var(--raised) }
+button:active { background:#303642 }
 button:disabled,button[aria-disabled=true] { cursor:default; opacity:.55 }
-button.primary { background:var(--fg); color:#0b0d11; border-color:transparent; padding-inline:21px }
-button.primary:hover { background:#d1d5df }
+button.primary { background:var(--gold); color:#0b0d11; border-color:transparent }
+button.primary:hover { background:#ffd063 }
+button.primary:active { background:#dda31b }
 #toggle { margin-right:6px; background:none; border-color:transparent; min-width:110px }
 #toggle:hover { background:var(--raised) }
 #toggle i { width:11px; height:14px; border:solid; border-width:0 4px }
 #toggle.paused i { border:7px solid transparent; border-left:11px solid; border-right:none }
-:focus-visible { outline:2px solid white; outline-offset:-2px }
+:focus-visible { outline:2px solid white; outline-offset:2px }
 .gold { color:var(--gold) }
 .blue { color:var(--blue) }
 .delivery { color:#65e4bf }
@@ -135,8 +137,7 @@ dialog .choice { padding:12px 14px; text-align:left; margin-top:8px; font-size:1
 .choice span:first-child { flex:1 }
 .choice small { font-size:13px; margin:3px 0 0; font-weight:400 }
 .arrow { font-size:22px; color:var(--muted) }
-dialog .primary { background:var(--gold); margin-top:18px }
-dialog .primary:hover { background:#ffd063 }
+dialog .primary { margin-top:18px }
 dialog .cancel { margin-top:8px; background:none; border-color:transparent; color:#d1d5df }
 dialog .cancel:hover { background:var(--raised) }
 @media(max-width:950px),(max-height:600px) {
@@ -196,7 +197,7 @@ dialog .cancel:hover { background:var(--raised) }
   h1 { font-size:20px; justify-content:center }
   h1 svg { width:28px; height:28px }
   .actions { justify-content:center }
-  .actions button { font-size:14px; padding:0 10px; min-height:40px; gap:6px }
+  .actions button { padding:0 10px; gap:6px }
   #map,aside { border-radius:13px }
   .maphead { min-height:44px; justify-content:center; padding:0 }
   .maphead h2 { display:none }
@@ -215,7 +216,7 @@ dialog .cancel:hover { background:var(--raised) }
 }
 @media(max-width:370px) {
   :root { --space:6px }
-  .actions button { padding:0 8px; font-size:13px }
+  .actions button { padding:0 7px }
   .actions .icon { display:none }
   .legend { gap:8px; font-size:11px }
   .source { font-size:12px }
