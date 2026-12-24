@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
 import {server} from './serve.mjs'
-import {rows, sample, wallets, schedule, sampleWallet} from './sample.mjs'
+import {rows, sample, wallets, schedule, visitorEvents} from './sample.mjs'
 import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops, names, activityRows} from './model.mjs'
+import {visitorActions} from './actions.mjs'
 import {city, layout} from './city.mjs'
 
 const read = file => readFileSync(new URL(file,import.meta.url),'utf8')
@@ -220,7 +221,7 @@ check('blocks', fault => {
 check('mining', fault => {
   const run = replay()
   // A visitor just on the cutoff and another one millisecond too late.
-  for (const at of [16000,16001]) {
+  for (const at of [30000,30001]) {
     run.until(at)
     run.control('buy','newspaper')
   }
@@ -331,6 +332,7 @@ check('refusal', fault => {
 class Node {
   children = new Set()
   setAttribute(key,value) { this[key] = value }
+  removeAttribute(key) { delete this[key] }
   append(child) { this.children.add(child); child.parent = this }
   replaceChildren() { this.children.clear() }
   remove() { this.parent.children.delete(this) }
@@ -390,7 +392,7 @@ check('pulse', fault => {
 })
 
 check('delivery', fault => {
-  const visitor = shops.flatMap(site => schedule(sampleWallet.buy(site),site).map(step=>step.event))
+  const visitor = shops.flatMap(site => schedule(visitorEvents.buy(site),site).map(step=>step.event))
   const input = [...events,...visitor]
   assert.equal(input.filter(e=>e.what==='delivered').length,from('delivered').length+shops.length)
   renderMaps(({map,root,board,reduced,frame}) => {
@@ -429,6 +431,151 @@ check('delivery', fault => {
   })
 })
 
+// Drive the real dialog controls and sample stream without opening a socket.
+async function checkAction(name, test) {
+  checks.add(name)
+  async function run(fault) {
+    const stream = replay()
+    const state = newRun(stream.log[0].e)
+    const dialog = Object.assign(new Node(), {
+      dataset:{}, showModal(){this.open=true}, close(){this.open=false}
+    })
+    const button = {focus(){this.focused=true}}
+    const lights = []
+    let message
+    const actions = visitorActions({
+      dialog, current:()=>state, command:stream.control, notice:text=>message=text,
+      setBlocked:value=>button.blocked=value,
+      map:{highlight:target=>lights.push(target)},
+      walletFactory:name==='unknown' ? ()=>({available:()=>true,request:async()=>fault?'approved':'unknown'}) : undefined
+    })
+    const find = text => [...dialog.descendants()].find(n=>n.textContent===text)
+    const click = async (node,twice=false) => {
+      assert.ok(node?.onclick)
+      node.onclick()
+      if (twice) node.onclick()
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    const visitor = () => stream.log.map(s=>s.e).filter(e=>e.visitor)
+    async function start(buy) {
+      lights.length = 0
+      const card = [...dialog.children].find(n=>n.className==='choice')
+      await click(card)
+      if (buy) {
+        assert.ok(find('ZenvoyPay checkout') && find('Time left'))
+        assert.equal(lights.at(-1),'newspaper')
+      } else {
+        assert.ok(find('24-hour limit') && find('Balance'))
+        assert.ok(!find('ZenvoyPay checkout') && !lights.some(Boolean))
+      }
+      await click(find(buy?'Pay with NoirWallet':'Continue to NoirWallet'))
+      if (name!=='unknown') {
+        assert.ok(find('NoirWallet opens here') && find('Approve (sample)'))
+        for (const field of ['From','To','Amount','Fee']) assert.ok(find(field))
+        assert.equal(lights.at(-1),'person')
+      }
+    }
+    globalThis.document = {createElement:()=>Object.assign(new Node(),{focus(){}})}
+    globalThis.window = {scrollY:0, scrollTo(){}}
+    globalThis.matchMedia = ()=>({matches:false})
+    try {
+      await test({actions,dialog,button,stream,state,find,click,visitor,start,lights,notice:()=>message},fault)
+    } finally {
+      actions.reset()
+      stream.close()
+      for (const key of ['document','window','matchMedia']) delete globalThis[key]
+    }
+  }
+  await run(name===broken)
+  await assert.rejects(run(true),assert.AssertionError,'Missed fault in '+name)
+  console.log('PASS',name,'(fault caught)')
+}
+
+await checkAction('approval',async ({actions,button,stream,start,visitor,dialog},fault)=>{
+  for (const buy of [true,false]) {
+    const done = actions.open(button,buy)
+    assert.equal(visitor().length,0)
+    await start(buy)
+    if (fault) stream.control('buy','newspaper')
+    stream.until(30000)
+    assert.equal(visitor().length,0)
+    dialog.oncancel({preventDefault(){}})
+    await done
+    assert.ok(!dialog.open && button.focused)
+    assert.equal(visitor().length,0)
+  }
+})
+await checkAction('cancel',async ({actions,button,start,click,find,visitor,lights,notice},fault)=>{
+  for (const buy of [false,true]) {
+    const done = actions.open(button,buy)
+    await start(buy)
+    await click(find(fault?'Approve (sample)':'Cancel'))
+    await done
+    assert.equal(visitor().length,0)
+    assert.equal(notice(),'Cancelled. Nothing was paid.')
+    assert.equal(lights.at(-1),undefined)
+  }
+})
+await checkAction('unknown',async ({actions,button,start,click,find,visitor,dialog},fault)=>{
+  const done = actions.open(button,true)
+  await start(true)
+  await done
+  assert.equal(visitor().length,0)
+  assert.ok(find('Check your wallet before trying again'))
+  assert.deepEqual([...dialog.children].filter(n=>n.onclick).map(n=>n.textContent),['Close'])
+  await click(find('Close'))
+  actions.open(button,true)
+  assert.ok(!dialog.open && button.blocked)
+})
+await checkAction('funding',async ({actions,button,start,click,find,visitor,state},fault)=>{
+  const agent = state.buyers['news-agent']
+  const {balance,limit,used} = agent
+  const source = state.buyers.person.balance
+  const done = actions.open(button,false)
+  await start(false)
+  await click(find('Approve (sample)'),true)
+  await done
+  assert.equal(visitor().length,1)
+  const [e] = visitor()
+  assert.ok(apply(state,e))
+  if (fault) agent.limit += e.zec
+  assert.deepEqual([agent.balance,agent.limit,agent.used],[balance+state.offers.funding,limit,used])
+  assert.equal(state.buyers.person.balance,source-e.zec-state.offers.fundingFee)
+  assert.equal(state.zec,0)
+  for (const phone of [true,false]) {
+    const board = layout(phone), route = board.route(e)
+    assert.deepEqual(route[0],board.positions['wallet-person'])
+    assert.deepEqual(route.at(-1),board.positions['wallet-news-agent'])
+    assert.ok(!route.includes(board.positions.pay))
+  }
+})
+await checkAction('double-approve',async ({actions,button,start,click,find,visitor,stream},fault)=>{
+  const done = actions.open(button,true)
+  await start(true)
+  await click(find('Approve (sample)'),true)
+  await done
+  if (fault) stream.control('buy','newspaper')
+  assert.equal(visitor().length,1)
+  assert.equal(visitor()[0].what,'paid')
+  stream.until(120000)
+  assert.deepEqual(visitor().map(e=>e.what),['paid','delivered','confirmation','confirmation','confirmation','payout'])
+  assert.equal(new Set(visitor().map(paymentKey)).size,1)
+})
+
+check('shared-service',fault=>{
+  const board = layout(true)
+  const [x,y] = board.positions.pay
+  for (const site of shops) {
+    const coin = board.motion({what:'paid',site,who:'person'},0,false)
+    assert.deepEqual(coin.points[0],board.positions['wallet-person'])
+    for (let i=0;i<=1000;i++) {
+      const [cx,cy] = fault ? [x,y+74] : coin.position(i/1000)
+      // Both captions plus the coin radius, in phone viewBox units.
+      assert.ok(Math.abs(cx-x)>65 || cy<y+30 || cy>y+96)
+    }
+  }
+})
+
 function account(input) {
   const state = fresh()
   for (const e of input) apply(state,e)
@@ -455,7 +602,7 @@ check('totals', fault => {
   }
   const w = s.buyers['data-agent']
   const {balance, used, limit} = w
-  apply(s,{...sampleWallet.fund(w.name)[0],run:1,seq:events.length+1})
+  apply(s,{...visitorEvents.fund(w.name)[0],run:1,seq:events.length+1})
   assert.deepEqual([w.balance,w.used,w.limit],[balance+1000000,used,limit])
 })
 
@@ -486,7 +633,7 @@ check('markup', fault => {
   if (fault) target.innerHTML = message
   else write(target,message)
   assert.equal(target.textContent,input)
-  for (const file of ['app.mjs','city.mjs','model.mjs']) {
+  for (const file of ['app.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs']) {
     assert.doesNotMatch(read(file),/innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
   }
   assert.deepEqual(transactions({invoice:'a',txid:input,bnb_tx_hash:'b'}),[['txid',input],['bnb_tx_hash','b']])
@@ -544,7 +691,7 @@ check('source', fault => {
     assert.equal(control('fund&target=news-agent'),204)
     assert.equal(JSON.parse(stream.chunks.at(-1).slice(6)).what,'funded')
     assert.equal(control('buy&target=translator'),204)
-    assert.equal(JSON.parse(stream.chunks.at(-1).slice(6)).what,'request')
+    assert.equal(JSON.parse(stream.chunks.at(-1).slice(6)).what,'paid')
   } finally { stream.emit('close') }
 })
 

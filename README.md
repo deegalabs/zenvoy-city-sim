@@ -15,7 +15,15 @@ Each connection gets its own sample run. Pausing or hiding the page freezes that
 
 The sample starts a new purchase every 10 seconds. Blocks arrive every 25 seconds. A full payment enters the first block at least 20 seconds after it was sent. The shop receives its payout on the third confirmation. `data/sim.py` records the replay times and supplies the network parameters for visitor purchases. Regenerate both sample files with `(cd data && python3 sim.py)`.
 
-The balance includes actual fees. The 24-hour limit reserves the maximum fee for each payment, as in `data/sim.py`. Funding adds 0.01 sample ZEC. Visitor purchases use the sample NoirWallet balance left after reserving the recorded purchases.
+The balance includes actual fees. The 24-hour limit reserves the maximum fee for each payment, as in `data/sim.py`. The sample adds 0.03006 ZEC to the person's opening balance to cover three 0.01 ZEC transfers and their fees. Visitor actions share the balance left after reserving the recorded purchases. Funding debits the person for the transfer and fee, credits the agent for the transfer and leaves its limit and usage unchanged.
+
+## Visitor payments
+
+`wallet.mjs` owns `available()` and `request({kind, to, zec, memo})`. The sample adapter uses the same dialog for both actions. The recipient is a shop or agent key and the amount is in zatoshis. Only an `approved` answer sends a sample command. A `cancelled` answer discards the request. An `unknown` answer blocks further requests for the run so the user can check their wallet.
+
+**Missing adapter — live NoirWallet.** There is no extension integration. A future live adapter must implement that interface and report ambiguous answers as `unknown`. The live source must supply the resulting events.
+
+For Buy, `checkout()` in `actions.mjs` shows a five-minute sample summary. A live source can open the hosted ZenvoyPay page there. After approval, the sample emits `paid` immediately and `delivered` eight seconds later. The map status follows the latest visitor purchase through delivery, final confirmation and payout. All purchases remain in history. Funding goes directly to the agent's wallet.
 
 ## Checks
 

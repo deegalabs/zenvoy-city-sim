@@ -49,7 +49,10 @@ export function apply(state, e) {
     state.stores[e.site].zec += e.zec
     state.zec += e.zec
   }
-  if (e.what === 'funded') state.buyers[e.to].balance += e.zec
+  if (e.what === 'funded') {
+    if (e.who === 'person') buyer.balance -= e.zec + e.fee
+    state.buyers[e.to].balance += e.zec
+  }
   if (e.what === 'refused') state.refusals++
   if (e.what === 'paused') state.buyers[e.agent].paused = true
   if (e.what === 'delivered') {
@@ -152,6 +155,14 @@ export function advance(pieces, now, render, remove) {
 export function write(element, value) {
   element.textContent = String(value)
   return element
+}
+
+export const el = (parent, tag, text, cls) => {
+  const node = document.createElement(tag)
+  if (text != null) write(node,text)
+  if (cls) node.className = cls
+  parent.append(node)
+  return node
 }
 
 export function transactions(e) {

@@ -6,22 +6,24 @@ export const rows = read('events.jsonl').trim().split('\n').map(line =>
   JSON.parse(line.replace(/"usd": (\d+)/, '"usd": "$1"')))
 const summary = JSON.parse(read('summary.json'))
 const units = v => Math.round(Number(v) * 1e8)
+// Leave room for one visitor transfer per agent alongside the scripted day.
+const offers = {funding:1000000, fundingFee:rows.find(e => e.what === 'paid').fee}
+const extra = agents.length * (offers.funding + offers.fundingFee)
 export const wallets = summary.agents.map(a => ({
   name:a.name, balance:units(a.start), limit:units(a.limit), told:a.told, maxFee:5000
-})).concat({name:'person', balance:units(summary.person.start)})
+})).concat({name:'person', balance:units(summary.person.start) + extra})
 
-const offers = {funding:1000000}
 for (const site of shops) {
   const {item, zec, fee} = rows.find(e => e.what === 'paid' && e.site === site)
   offers[site] = {item, price:zec, fee}
 }
 
-// Only the adapter knows how a visitor action becomes source events.
+// Source events for actions already approved in the visitor dialog.
 // A visitor purchase has a local grouping key and no invoice or transaction ID.
-export const sampleWallet = {
+export const visitorEvents = {
   fund(to) {
     if (!agents.includes(to)) throw Error('Unknown agent')
-    return [{who:'visitor', what:'funded', to, zec:offers.funding}]
+    return [{who:'person', what:'funded', to, zec:offers.funding, fee:offers.fundingFee}]
   },
   buy(site) {
     if (!shops.includes(site)) throw Error('Unknown shop')
@@ -54,11 +56,14 @@ function purchases(input, group, start) {
     const recorded = t != null
     const at = recorded ? row.replay * 1000 : start
     if (what === 'paid') {
-      if (!starts.has(key)) starts.set(key, {at:recorded ? at : start + lead, t, who})
+      if (!starts.has(key)) starts.set(key, {at, t, who})
       const origin = starts.get(key)
       const sent = origin.at + (recorded ? (t - origin.t) * 1000 : 0)
-      add(sent - lead, request)
-      add(sent - 4000, {...request, what:'checked'})
+      // Visitors have already requested the item and approved it in the dialog.
+      if (recorded) {
+        add(sent - lead, request)
+        add(sent - 4000, {...request, what:'checked'})
+      }
       add(sent, e)
     } else if (['delivered','underpaid','payout'].includes(what)) {
       const origin = starts.get(key)
@@ -68,7 +73,8 @@ function purchases(input, group, start) {
         add(origin.due, e)
         continue
       }
-      add(time, {...e, buyer:row.to ?? origin.who})
+      // Allow the visitor's coin to reach the till before the shop sends the item.
+      add(recorded ? time : time + 8000, {...e, buyer:row.to ?? origin.who})
       if (what === 'delivered') {
         const first = recorded ? blockAt(origin.at + (row.mined - origin.t) * 1000)
           : Math.ceil(blockAt(time + minAge * 1000))
@@ -112,7 +118,7 @@ export const sample = {
       last = clock.now()
       seq = 0
       // Keep enough of the sample NoirWallet balance for the recorded payments.
-      available = units(summary.person.end)
+      available = units(summary.person.end) + extra
       send({source:sample.name, run:++run, wallets, offers})
     }
     function tick() {
@@ -142,12 +148,10 @@ export const sample = {
           tick()
         } else {
           if (paused || !['fund','buy'].includes(action)) throw Error('Unavailable')
-          const events = sampleWallet[action](target)
-          if (action === 'buy') {
-            const cost = events[0].zec + events[0].fee
-            if (cost > available) throw new RangeError('Insufficient sample funds')
-            available -= cost
-          }
+          const events = visitorEvents[action](target)
+          const cost = events[0].zec + events[0].fee
+          if (cost > available) throw new RangeError('Insufficient sample funds')
+          available -= cost
           const at = elapsed + clock.now() - last
           const lastBlock = queue.findLast(s => s.event.what === 'block')?.event.block ?? Math.floor(blockAt(at))
           for (const step of purchases(events, 'visitor-' + ++visitor, at)) {

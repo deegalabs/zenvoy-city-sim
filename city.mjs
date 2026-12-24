@@ -25,8 +25,8 @@ export function layout(phone) {
     positions[wallet(owner)] = phone ? i===3 ? [195,318] : [71+124*i,186] : [303,105+159*i]
   })
   shops.forEach((site,i) => {
-    positions[site] = phone ? [71+124*i,732] : [1130,105+216*i]
-    positions[till(site)] = phone ? [71+124*i,594] : [970,105+216*i]
+    positions[site] = phone ? [71+124*i,764] : [1130,105+216*i]
+    positions[till(site)] = phone ? [71+124*i,626] : [970,105+216*i]
   })
   const P = positions
   const through = (a,b,...via) => [P[a], ...via, P[b]]
@@ -38,17 +38,18 @@ export function layout(phone) {
     return through(w,'zcash',[418, y + (321-y)*.46])
   }
   const service = through('zcash','pay')
-  const confirm = site => phone ? through('pay',till(site),[195,524],[P[site][0],524])
+  // Leave the whole caption below the shared service clear of moving coins.
+  const confirm = site => phone ? through('pay',till(site),[263,451],[263,556],[P[site][0],556])
     : through('pay',till(site),[880,321],[880,P[site][1]])
   const sale = site => through(till(site),site)
   const payout = site => phone ?
-    through('bnb',site,[375,451],[375,664],[P[site][0]+22,664],[P[site][0]+22,710]) :
+    through('bnb',site,[375,451],[375,696],[P[site][0]+22,696],[P[site][0]+22,742]) :
     through('bnb',site,[764,661],[1248,661],[1248,P[site][1]])
   const request = (owner,site) => {
     const [x,y] = P[owner], [tx,ty] = P[till(site)]
     if (phone) {
       const side = owner === 'support-agent' ? 375 : 15
-      return through(owner,till(site),[x,owner==='person'?318:10],[side,owner==='person'?318:10],[side,541],[tx,541])
+      return through(owner,till(site),[x,owner==='person'?318:10],[side,owner==='person'?318:10],[side,573],[tx,573])
     }
     const side = people.indexOf(owner)<2 ? 22 : 698
     return through(owner,till(site),[21,y],[21,side],[901,side],[901,ty])
@@ -58,7 +59,7 @@ export function layout(phone) {
     if (phone) {
       const side = owner === 'support-agent' ? 361 : 29
       const top = owner === 'person' ? y : 25
-      return through(site,owner,[sx,683],[side,683],[side,top],[x,top])
+      return through(site,owner,[sx,715],[side,715],[side,top],[x,top])
     }
     const side = people.indexOf(owner)<2 ? 40 : 678
     return through(site,owner,[1050,sy],[1050,side],[42,side],[42,y])
@@ -122,6 +123,7 @@ export function city(root, select) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const pieces = new Set()
   let board, tracks, cargo, arrivals, phone, now=0, frame, last, playing=false
+  let focusLayer, highlightTarget
   let network, pulse, badge, block, waiting = new Map(), pulseEnd = 0, confirmed, confirmedEnd = 0
   const line = (points,color,type,layer=tracks) => {
     const g = svg('g',{},layer)
@@ -167,8 +169,14 @@ export function city(root, select) {
     const count = waiting.size+' waiting'
     const number = block == null ? '' : 'Block '+block
     network.g.setAttribute('aria-label',[names.zcash,number,count,status].filter(Boolean).join(' · '))
-    if (phone) network.label.textContent = ['Zcash',number].filter(Boolean).join(' · ')
-    const width = phone ? 132 : 248, height = phone ? 18 : 29
+    if (phone) {
+      network.label.textContent = ['Zcash',number].filter(Boolean).join(' · ')
+      if (number) {
+        network.label.setAttribute('textLength',108)
+        network.label.setAttribute('lengthAdjust','spacingAndGlyphs')
+      } else network.label.removeAttribute('textLength')
+    }
+    const width = phone ? 114 : 248, height = phone ? 18 : 29
     function tag(y, text, fill) {
       svg('rect',{x:-width/2,y:y-height/2,width,height,rx:6,fill:'#171a21',stroke:fill},badge)
       const label = svg('text',{y:y+(phone?4:6),fill,'font-size':phone?12:18,'font-weight':600},badge,text)
@@ -180,11 +188,27 @@ export function city(root, select) {
     if (waiting.size || (!phone && number)) tag(phone?61:132,phone ? count : [number,count].filter(Boolean).join(' · '),gold)
     if (status) tag(phone?81:165,status,confirmed?mint:gold)
   }
+  function highlight(target) {
+    highlightTarget = target
+    focusLayer.replaceChildren()
+    if (!target) return
+    const approving = target === 'person'
+    const [x,y] = board.positions[approving ? wallet(target) : till(target)]
+    const g = svg('g',{transform:'translate('+x+' '+y+')'},focusLayer)
+    const r = phone ? 43 : 65
+    svg('circle',{r,stroke:gold,'stroke-width':3,fill:gold,'fill-opacity':.13,class:'glow'},g)
+    const width = approving ? (phone?158:238) : (phone?94:138)
+    const height = phone ? 22 : 32
+    svg('rect',{x:-width/2,y:-r-height/2,width,height,rx:7,fill:gold},g)
+    svg('text',{y:-r+(phone?4:6),fill:'#171a21','font-size':phone?13:19,'font-weight':700},g,
+      approving ? 'Waiting for approval' : 'Checkout')
+    return g
+  }
   function draw() {
     phone = compact.matches
     board = layout(phone)
     root.replaceChildren()
-    root.setAttribute('viewBox',phone?'0 0 390 820':'0 0 1280 720')
+    root.setAttribute('viewBox',phone?'0 0 390 852':'0 0 1280 720')
     tracks = svg('g',{},root)
     for (const path of board.paths) line(...path)
     for (const owner of people) {
@@ -206,6 +230,8 @@ export function city(root, select) {
     }
     cargo = svg('g',{'aria-hidden':'true'},root)
     arrivals = svg('g',{'aria-hidden':'true'},root)
+    focusLayer = svg('g',{'aria-hidden':'true'},root)
+    highlight(highlightTarget)
     for (const p of pieces) {
       p.points = board.route(p.e)
       p.position = travel(p.points).position
@@ -309,7 +335,7 @@ export function city(root, select) {
     paint()
   }
   return {
-    clear,
+    clear, highlight,
     add(e,pending) {
       if (e.what === 'block') {
         block = e.block

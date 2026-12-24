@@ -1,14 +1,8 @@
-import {agents, shops, names, items, labels, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, transactions} from './model.mjs'
+import {agents, names, items, labels, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, el, transactions} from './model.mjs'
+import {visitorActions} from './actions.mjs'
 import {city} from './city.mjs'
 
 const $ = selector => document.querySelector(selector)
-const el = (parent, tag, text, cls) => {
-  const node = document.createElement(tag)
-  if (text !== undefined) write(node,text)
-  if (cls) node.className = cls
-  parent.append(node)
-  return node
-}
 const paths = {
   confirmation:'M4 12l4 4L18 6M12 16l2 2 8-9',
   request:'M5 11a7 7 0 1 1 14 0 7 7 0 1 1-14 0M16 16l5 5',
@@ -51,7 +45,7 @@ function eventRow(parent,e,interactive=true,status) {
     row.append(icon('m9 6 6 6-6 6'))
     row.onclick = () => show(e.advances ? {block:e.block} : {payment:paymentKey(e)})
   } else {
-    if (e.what==='paid' && e.fee != null) el(info,'small','Fee · '+zec(e.fee))
+    if (['paid','funded'].includes(e.what) && e.fee != null) el(info,'small','Fee · '+zec(e.fee))
     if (e.what==='checked' && e.who !== 'person') el(info,'small','Shop, address, price, request rate and 24-hour limit passed.')
     if (e.why && e.why!=='told by its owner') el(info,'small',e.why)
     for (const [name,id] of transactions(e)) {
@@ -189,7 +183,10 @@ function details() {
     if (first.clock) note('Run time · '+first.clock)
     if (first.invoice) field('Invoice',first.invoice)
     if (state.waiting.has(payment)) field('Confirmations',state.waiting.get(payment).status,'gold')
-    if (first.visitor) note('Sample event added by you.')
+    if (agents.includes(first.who) && steps.some(e=>e.what==='paid')) {
+      note('The agent paid without a checkout page: Zenvoy402 read the price and checked the rules.')
+    }
+    if (first.visitor) note(first.what==='funded' ? 'Direct transfer from your NoirWallet.' : 'ZenvoyPay checkout · Approved in NoirWallet')
     el(content,'h3',first.item?'Payment steps':'Event details')
     for (const e of steps) eventRow(content,e,false)
   }
@@ -204,8 +201,34 @@ function totals() {
   write($('#dollars'),dollars(state.usd))
   write($('#refusals'),state.refusals)
 }
+// Follow the most recently approved order. Earlier orders remain in history.
+let order
+$('#hide-progress').onclick = () => {
+  order = undefined
+  $('#progress').hidden = true
+}
+function progress(e) {
+  if (!e.visitor) return
+  const key = paymentKey(e)
+  if (e.what==='paid') order = key
+  if (key !== order) return
+  const steps = state.payments.get(key)
+  const paid = steps.find(s=>s.what==='paid')
+  const product = items[paid.item]
+  const title = product[0].toUpperCase()+product.slice(1)
+  write($('#order'),names[paid.site]+' · '+title)
+  write($('#received'),steps.some(s=>s.what==='delivered') ? title+' received' : '')
+  const done = [true,steps.some(s=>s.what==='confirmation' && s.count===s.required),steps.some(s=>s.what==='payout')]
+  for (const [i,node] of [...document.querySelectorAll('.milestones span')].entries()) {
+    node.classList.toggle('done',done[i])
+  }
+  $('#progress').hidden = false
+}
 function receive(e) {
   if (e.source) {
+    actions.reset()
+    order = undefined
+    $('#progress').hidden = true
     map.clear()
     back(true)
     if (latest.contains(document.activeElement)) $('#history').focus({preventScroll:true})
@@ -216,6 +239,7 @@ function receive(e) {
   } else {
     if (!apply(state,e)) return
     map.add(e,state.waiting)
+    progress(e)
     // Leave an inspected payment alone while unrelated events arrive.
     const view = stack.at(-1)
     if (view?.payment != null && view.payment !== paymentKey(e)) {
@@ -231,7 +255,7 @@ function controls() {
   $('#toggle').disabled = !session
   $('#toggle').classList.toggle('paused',paused)
   write($('#toggle span'),paused?'Resume':'Pause')
-  $('#fund').disabled = $('#buy').disabled = !running() || state?.source!=='sample'
+  $('#fund').disabled = $('#buy').disabled = !running() || !actions.available()
   map.play(running())
 }
 feed.onmessage = ({data}) => {
@@ -251,7 +275,7 @@ feed.onmessage = ({data}) => {
 feed.onerror = () => {
   session = undefined
   controls()
-  $('dialog').close('cancel')
+  actions.reset()
   write($('#connection'),'Connection lost. Reconnecting…')
 }
 
@@ -263,9 +287,9 @@ function command(action,target='') {
     const res = await fetch('/control?'+new URLSearchParams({action,target}),{
       method:'POST', headers:{'X-Session':id}
     })
-    if (res.status===422) return notice('Not enough sample ZEC left for that purchase.')
+    if (res.status===422) return notice('Not enough sample ZEC left for that payment.')
     if (!res.ok) throw Error()
-    if (action==='buy' || action==='fund') notice('Sample event added. '+(action==='buy'?'Purchase requested.':'Balance increased. Limit unchanged.'))
+    if (action==='fund') notice('Balance increased. Limit unchanged.')
   }).catch(() => notice('Could not apply that action.'))
 }
 function playback() {
@@ -286,25 +310,11 @@ function notice(text) {
   noticeTimer = setTimeout(() => $('#notice').hidden = true,4000)
 }
 
-const dialog = $('dialog'), target = $('#target')
-function action(buy) {
-  write($('#title'),buy?'Buy':'Fund an agent')
-  write($('#explain'),buy?'Add a sample purchase from NoirWallet.':'Add a sample funding event. The 24-hour limit stays the same.')
-  write($('label'),buy?'Shop':'Agent')
-  target.replaceChildren()
-  for (const k of buy?shops:agents) el(target,'option',names[k]).value = k
-  target.onchange = () => {
-    if (!buy) return write($('#cost'),'Amount · '+zec(state.offers.funding))
-    const {item,price,fee} = state.offers[target.value]
-    write($('#cost'),items[item]+' · '+zec(price)+' + '+zec(fee)+' fee')
+const actions = visitorActions({
+  dialog:$('dialog'), current:()=>state, map, command, notice,
+  setBlocked(blocked) {
+    for (const button of [$('#buy'),$('#fund')]) button.ariaDisabled = blocked ? 'true' : null
   }
-  target.onchange()
-  write($('dialog .primary'),buy?'Buy':'Fund')
-  dialog.onclose = () => {
-    if (dialog.returnValue==='confirm' && running()) command(buy?'buy':'fund',target.value)
-  }
-  dialog.returnValue = ''
-  dialog.showModal()
-}
-$('#fund').onclick = () => action(false)
-$('#buy').onclick = () => action(true)
+})
+$('#fund').onclick = e => actions.open(e.currentTarget,false)
+$('#buy').onclick = e => actions.open(e.currentTarget,true)

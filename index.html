@@ -55,6 +55,13 @@
       <h2><svg class="icon" viewBox="0 0 24 24"><use href="#layers"/></svg>City map</h2>
       <div class="legend"><span>Request</span><span class="delivery">Delivery</span><span class="gold">ZEC</span><span class="blue">Test dollars</span><span class="red">Refusal</span></div>
     </div>
+    <div id="progress" hidden>
+      <div role="status">
+        <b id="order"></b> <span class="delivery" id="received"></span>
+        <div class="milestones"><span>Payment found</span><span>Confirmed on Zcash</span><span>Shop paid</span></div>
+      </div>
+      <button id="hide-progress" aria-label="Dismiss payment status"><svg class="icon" viewBox="0 0 24 24"><use href="#close"/></svg></button>
+    </div>
     <div class="floor">
       <svg id="city" fill="none" role="group" aria-label="Select an agent, wallet, shop or the Zcash network to inspect it"></svg>
     </div>
@@ -80,16 +87,7 @@
     </section>
   </aside>
 </main>
-<dialog aria-labelledby="title">
-  <form method="dialog">
-    <h2 id="title"></h2>
-    <p id="explain"></p>
-    <label for="target"></label>
-    <select id="target"></select>
-    <p id="cost"></p>
-    <div><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="confirm"></button></div>
-  </form>
-</dialog>
+<dialog aria-labelledby="title"></dialog>
 <output id="notice" hidden></output>
 </body>
 </html>
