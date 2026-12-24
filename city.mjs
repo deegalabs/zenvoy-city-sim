@@ -1,9 +1,10 @@
-import {agents, shops, names, rules, piece, advance} from './model.mjs'
+import {agents, shops, names, items, rules, duration, piece, advance} from './model.mjs'
 
 const people = [...agents,'person']
 const wallet = owner => 'wallet-' + owner
 const till = site => 'till-' + site
 const gold = '#f4b728', blue = '#acd6ff', wire = '#606979'
+const mint = '#65e4bf'
 const svg = (tag, attrs, parent, text) => {
   const el = document.createElementNS('http://www.w3.org/2000/svg',tag)
   for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value)
@@ -12,7 +13,7 @@ const svg = (tag, attrs, parent, text) => {
   return el
 }
 
-// All paths, including temporary visitor routes, are anchored to object centers.
+// All paths are anchored to object centers.
 export function layout(phone) {
   const positions = phone ? {
     scammer:[317,318], zcash:[71,451], pay:[195,451], bnb:[319,451]
@@ -52,13 +53,26 @@ export function layout(phone) {
     const side = people.indexOf(owner)<2 ? 22 : 698
     return through(owner,till(site),[21,y],[21,side],[901,side],[901,ty])
   }
+  const delivery = (site,owner) => {
+    const [x,y] = P[owner], [sx,sy] = P[site]
+    if (phone) {
+      const side = owner === 'support-agent' ? 361 : 29
+      const top = owner === 'person' ? y : 25
+      return through(site,owner,[sx,683],[side,683],[side,top],[x,top])
+    }
+    const side = people.indexOf(owner)<2 ? 40 : 678
+    return through(site,owner,[1050,sy],[1050,side],[42,side],[42,y])
+  }
   const scam = phone ? through('scammer','news-agent',[375,318],[375,10],[71,10])
     : through('scammer','news-agent',[532,22],[102,22])
+  // Extend the person's permanent lines past all three shops.
+  const destinations = [...shops,phone ? 'translator' : 'newspaper']
   const paths = [
-    ...agents.map((owner,i) => [request(owner,shops[i]),'#b6bfce','dot']),
+    ...people.map((owner,i) => [request(owner,destinations[i]),'#b6bfce','dot']),
+    ...people.map((owner,i) => [delivery(destinations[i],owner),'#377e70']),
     ...people.map(owner => [check(owner),wire]),
     ...people.map(owner => [send(owner),gold]),
-    [service,wire],
+    [service,gold],
     ...shops.map(site => [confirm(site),wire]),
     ...shops.map(site => [sale(site),wire]),
     [through('pay','bnb'),blue],
@@ -73,18 +87,28 @@ export function layout(phone) {
       case 'refused': return [P[wallet(who)]]
       case 'paid': return join(send(who),service,confirm(site))
       case 'funded': return join(send('person'),send(e.to).reverse())
-      case 'delivered': case 'underpaid': return join(sale(who).reverse(),request(e.buyer,who).reverse())
+      case 'delivered': return delivery(who,e.buyer)
+      case 'underpaid': return join(sale(who).reverse(),request(e.buyer,who).reverse())
       case 'payout': return join(through('pay','bnb'),payout(who))
       case 'message': return scam
     }
   }
-  return {positions,paths,route}
+  function motion(e,start,reduced) {
+    const points = route(e)
+    const {length,position} = travel(points)
+    // The replay reserves the longest trip before scheduling a payout.
+    const ms = e.what !== 'delivered' ? duration[e.what] : reduced ? 0 :
+      Math.min(duration.delivered, length * 1000 / (phone ? 240 : 380))
+    return {...piece(e,start,ms),points,position}
+  }
+  return {positions,paths,route,motion}
 }
 
 function travel(points) {
   const distances = points.map(([x,y],i) => i ? Math.hypot(x-points[i-1][0], y-points[i-1][1]) : 0)
   const length = distances.reduce((a,b) => a+b)
-  return f => {
+  function position(f) {
+    if (f === 1) return points.at(-1)
     let d = length*f
     for (let i=1;i<points.length;i++) {
       if (distances[i] && d <= distances[i]) return points[i-1].map((v,k) => v + (points[i][k]-v)*d/distances[i])
@@ -92,13 +116,14 @@ function travel(points) {
     }
     return points.at(-1)
   }
+  return {length,position}
 }
 
 export function city(root, select) {
   const compact = matchMedia('(max-width: 680px)')
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const pieces = new Set()
-  let board, tracks, cargo, phone, now=0, frame, last, playing=false
+  let board, tracks, cargo, arrivals, phone, now=0, frame, last, playing=false
   const line = (points,color,type,layer=tracks) => {
     const g = svg('g',{},layer)
     // Align the dashes along shared sections of the request paths.
@@ -155,17 +180,21 @@ export function city(root, select) {
       object(site,'kiosk',phone ? 0.49:.81,phone?64:106,names[site],null,site)
     }
     cargo = svg('g',{'aria-hidden':'true'},root)
-    for (const p of pieces) mount(p)
+    arrivals = svg('g',{'aria-hidden':'true'},root)
+    for (const p of pieces) {
+      p.points = board.route(p.e)
+      p.position = travel(p.points).position
+      mount(p)
+    }
     paint()
   }
   function mount(p) {
-    const {e,kind} = p
-    const points = board.route(e)
-    p.position = travel(points)
-    if (e.what === 'message' || (e.what==='request' && e.who==='person')) {
+    const {e,kind,points} = p
+    if (e.what === 'message') {
       p.line = line(points,'#b6bfce','dot')
-    } else if (e.buyer === 'person') {
-      p.line = line(points.slice(1),'#b6bfce','dot')
+    } else if (e.what === 'delivered') {
+      if (!reduced.matches) p.line = line(points,mint)
+      p.landed = false
     }
     const g = p.node = svg('g',{'data-kind':kind},cargo)
     const scale = (phone ? 0.65:1.15) * (kind==='coin' ? 0.68:kind==='page' ? 0.8:1)
@@ -177,12 +206,44 @@ export function city(root, select) {
       svg('text',{class:'rule',y},g,rules[e.reason] ?? e.reason)
     }
   }
+  function showArrivals() {
+    arrivals.replaceChildren()
+    // Keep one highlight per buyer and stack distinct items above their name.
+    const received = new Map()
+    for (const p of pieces) if (p.landed) {
+      const {buyer,item} = p.e
+      if (!received.has(buyer)) received.set(buyer,new Set())
+      received.get(buyer).add(items[item] ?? item)
+    }
+    const width = phone ? 118 : 196, height = phone ? 18 : 27
+    const offsets = phone ? [29,-31,9,-11] : [40,-44,12,-16]
+    for (const [buyer,labels] of received) {
+      const [x,y] = board.positions[buyer]
+      const g = svg('g',{transform:'translate('+x+' '+y+')'},arrivals)
+      svg('circle',{r:phone?32:49,fill:mint,'fill-opacity':.16,stroke:mint,'stroke-width':3},g)
+      for (const [i,label] of [...labels].entries()) {
+        const offset = offsets[i]
+        svg('rect',{x:-width/2,y:offset-height/2,width,height,rx:6,fill:mint},g)
+        svg('text',{y:offset+(phone?4:6),fill:'#102921','font-size':phone?11:18,'font-weight':700},g,
+          'Received: '+label)
+      }
+    }
+  }
   function remove(p) { p.node.remove(); p.line?.remove() }
   function paint() {
+    let changed = false
     advance(pieces,now,(p,f) => {
       const [x,y] = p.position(f)
       p.node.setAttribute('transform','translate('+x+' '+y+')')
-    },remove)
+      if (p.e.what==='delivered' && f===1 && !p.landed) {
+        p.line?.remove()
+        p.landed = changed = true
+      }
+    },p => {
+      if (p.landed) changed = true
+      remove(p)
+    })
+    if (changed) showArrivals()
   }
   function animate(t) {
     if (last !== undefined) now += t-last
@@ -193,17 +254,25 @@ export function city(root, select) {
   }
   function clear() {
     for (const p of pieces) remove(p)
+    arrivals.replaceChildren()
     pieces.clear()
     cancelAnimationFrame(frame)
     frame = last = undefined
   }
   draw()
   compact.onchange = draw
-  reduced.onchange = clear
+  reduced.onchange = () => {
+    if (!reduced.matches) return
+    for (const p of pieces) {
+      if (p.e.what!=='delivered') p.end = now
+      else if (!p.landed) Object.assign(p,piece(p.e,now,0))
+    }
+    paint()
+  }
   return {
     clear,
     add(e) {
-      if (reduced.matches) return
+      if (reduced.matches && e.what!=='delivered') return
       if (e.what === 'refused') {
         for (const prior of pieces) {
           if (prior.kind === 'stop' && prior.e.who === e.who) {
@@ -212,7 +281,7 @@ export function city(root, select) {
           }
         }
       }
-      const p = piece(e,now)
+      const p = board.motion(e,now,reduced.matches)
       pieces.add(p)
       mount(p)
       paint()

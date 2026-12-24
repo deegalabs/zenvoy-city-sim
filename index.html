@@ -22,6 +22,10 @@
     <g id="service" transform="scale(.68) translate(-160 -130)"><use href="#receipt"/></g>
     <g id="zcash"><use href="#vault"/><use href="#lid"/></g>
     <g id="ask"><circle r="17" fill="#f3f4f7" stroke="#0b0d11" stroke-width="3"/><path d="M-5-4a5 5 0 1 1 7 4l-2 2v1M0 8v.2" stroke="#171a21" stroke-width="3"/></g>
+    <g id="delivery" stroke="#102921" stroke-width="3" stroke-linejoin="round">
+      <circle r="24" fill="#65e4bf"/>
+      <path d="M-10-14H3L10-7V14H-10ZM2-14V-6H10M-5 1H5M-5 7H2"/>
+    </g>
     <g id="usd"><circle r="18" fill="#acd6ff" stroke="#e4f2ff" stroke-width="2"/><text y="8" fill="#16304a" font-size="23" font-weight="bold">$</text></g>
     <g id="check" stroke="#f4b728"><circle r="17" fill="#171a21" stroke-width="3"/><path d="M-8 0l6 6 11-12" stroke-width="4"/></g>
     <g id="stop" stroke="#ff7a7a"><circle r="18" fill="#171a21" stroke-width="3"/><path d="M-7-7L7 7M7-7L-7 7" stroke-width="4"/></g>
@@ -49,7 +53,7 @@
   <section id="map" aria-label="City map">
     <div class="maphead">
       <h2><svg class="icon" viewBox="0 0 24 24"><use href="#layers"/></svg>City map</h2>
-      <div class="legend"><span>Request</span><span class="gold">ZEC</span><span class="blue">Test dollars</span><span class="red">Refusal</span></div>
+      <div class="legend"><span>Request</span><span class="delivery">Delivery</span><span class="gold">ZEC</span><span class="blue">Test dollars</span><span class="red">Refusal</span></div>
     </div>
     <div class="floor">
       <svg id="city" fill="none" role="group" aria-label="Select an agent, wallet or shop to inspect it"></svg>

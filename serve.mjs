@@ -16,7 +16,10 @@ const assets = new Map([['/', ['text/html', html]], ...['style.css','app.mjs','c
   ['/'+path, [path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
 
 export const server = createServer((req,res) => {
-  const url = new URL(req.url, 'http://127.0.0.1')
+  if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) return res.writeHead(400).end()
+  let url
+  try { url = new URL(req.url, 'http://127.0.0.1') }
+  catch { return res.writeHead(400).end() }
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
   if (req.method === 'GET' && url.pathname === '/events') {

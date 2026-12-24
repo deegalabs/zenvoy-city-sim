@@ -67,16 +67,16 @@ export function apply(state, e) {
 
 export const paymentKey = e => e.invoice ?? e.group ?? e.seq
 export const tone = what => ({
-  paid:'gold', funded:'gold', checked:'gold', payout:'blue', refused:'red'
+  paid:'gold', funded:'gold', checked:'gold', payout:'blue', refused:'red', delivered:'delivery'
 })[what] ?? ''
 
 export function describe(e) {
   const item = items[e.item] ?? e.item
   switch (e.what) {
     case 'request': return 'Requested ' + (item === 'article' ? 'an ' : 'a ') + item
-    case 'checked': return e.who === 'person' ? 'Approved in NoirWallet' : 'Wallet checked the rules'
+    case 'checked': return e.who === 'person' ? 'Approved in NoirWallet' : 'Zenvoy402 checked the rules'
     case 'paid': return 'Sent ' + zec(e.zec)
-    case 'delivered': return 'Delivered ' + (item === 'article' ? 'an ' : 'a ') + item
+    case 'delivered': return 'delivered ' + (item === 'article' ? 'an ' : 'a ') + item + ' to ' + names[e.buyer]
     case 'payout': return 'Received ' + dollars(e.usd) + ' in test dollars'
     case 'refused': return 'Refused · ' + (rules[e.reason] ?? e.reason)
     case 'funded': return 'Gave ' + zec(e.zec) + ' to ' + names[e.to]
@@ -90,20 +90,21 @@ export function describe(e) {
 // A separate travel interval for every accepted step. Nothing advances on a timer
 // without an event. The view owns the clock so it can freeze all pieces together.
 export const duration = {
-  request: 1400, checked: 1000, paid: 2200, delivered: 2000, payout: 2400,
+  request: 1400, checked: 1000, paid: 2200, delivered: 5000, payout: 2400,
   refused: 1700, funded: 2200, message: 1900, paused: 1800, cancelled: 1600, underpaid: 1800
 }
-export function piece(e, start) {
-  const kind = {request:'ask', checked:'check', paid:'coin', delivered:'page', payout:'usd',
+export function piece(e, start, travelMs = duration[e.what]) {
+  const kind = {request:'ask', checked:'check', paid:'coin', delivered:'delivery', payout:'usd',
     funded:'coin', refused:'stop', message:'page', paused:'pause', cancelled:'cancel', underpaid:'ask'}[e.what]
-  return {e, kind, start, end: start + duration[e.what]}
+  const arrival = start + travelMs
+  return {e, kind, start, arrival, end: arrival + (e.what === 'delivered' ? 1000 : 0)}
 }
 export function advance(pieces, now, render, remove) {
   for (const p of pieces) {
     if (now >= p.end) {
       remove(p)
       pieces.delete(p)
-    } else render(p, (now-p.start)/(p.end-p.start))
+    } else render(p, now >= p.arrival ? 1 : (now-p.start)/(p.arrival-p.start))
   }
 }
 

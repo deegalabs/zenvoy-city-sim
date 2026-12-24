@@ -3,8 +3,8 @@ import {readFileSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
 import {server} from './serve.mjs'
 import {rows, sample, wallets, schedule, sampleWallet} from './sample.mjs'
-import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey} from './model.mjs'
-import {layout} from './city.mjs'
+import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops} from './model.mjs'
+import {city, layout} from './city.mjs'
 
 const read = file => readFileSync(new URL(file,import.meta.url),'utf8')
 const summary = JSON.parse(read('data/out/summary.json'))
@@ -60,6 +60,67 @@ check('refusal', fault => {
       }
     }
     assert.match(describe(e),/^Refused · .+/)
+  }
+})
+
+// Exercise the SVG renderer with a controllable frame clock, without a browser.
+class Node {
+  children = new Set()
+  setAttribute(key,value) { this[key] = value }
+  append(child) { this.children.add(child); child.parent = this }
+  replaceChildren() { this.children.clear() }
+  remove() { this.parent.children.delete(this) }
+  *descendants() {
+    for (const child of this.children) { yield child; yield* child.descendants() }
+  }
+}
+check('delivery', fault => {
+  const visitor = shops.flatMap(site => schedule(sampleWallet.buy(site),site).map(step=>step.event))
+  const input = [...events,...visitor]
+  assert.equal(input.filter(e=>e.what==='delivered').length,from('delivered').length+shops.length)
+  let frame
+  globalThis.document = {createElementNS:()=>new Node()}
+  globalThis.requestAnimationFrame = fn => {frame=fn;return 1}
+  globalThis.cancelAnimationFrame = () => {frame=undefined}
+  try {
+    for (const phone of [false,true]) for (const reduced of [false,true]) {
+      globalThis.matchMedia = query => ({matches:query.includes('reduce') ? reduced : phone})
+      const board = layout(phone), root = new Node(), map = city(root,()=>{})
+      const at = ([x,y]) => 'translate('+x+' '+y+')'
+      const cargo = () => [...root.descendants()].find(n=>n['data-kind']==='delivery')
+      const label = () => [...root.descendants()].find(n=>n.textContent?.startsWith('Received:'))
+      map.play(true)
+      for (const e of input) {
+        const rendered = fault && e.what==='delivered' ? {...e,buyer:'person'} : e
+        map.add(rendered)
+        if (e.what!=='delivered') {
+          assert.ok(!label() && !cargo())
+          map.clear()
+          continue
+        }
+        const payer = input.find(p=>p.what==='paid' && paymentKey(p)===paymentKey(e))
+        assert.equal(e.to,payer.who)
+        const buyer = at(board.positions[payer.who])
+        const {arrival} = board.motion(rendered,0,reduced)
+        frame(0)
+        if (!reduced) {
+          assert.equal(cargo().transform,at(board.positions[e.who]))
+          assert.ok(arrival>2000)
+          frame(arrival-1)
+          assert.ok(!label())
+        } else assert.equal(arrival,0)
+        for (const t of [arrival+1,arrival+999]) {
+          frame(t)
+          assert.equal(cargo().transform,buyer)
+          assert.equal(label()?.textContent,'Received: '+items[e.item])
+          assert.equal(label().parent.transform,buyer)
+        }
+        frame(arrival+1001)
+        assert.ok(!label() && !cargo())
+      }
+    }
+  } finally {
+    for (const key of ['document','matchMedia','requestAnimationFrame','cancelAnimationFrame']) delete globalThis[key]
   }
 })
 
@@ -136,6 +197,27 @@ function request(url,headers={}) {
   server.emit('request',{url,method:headers['x-session']?'POST':'GET',headers},res)
   return res
 }
+check('target', fault => {
+  for (const target of ['//','//[','//example.org/events']) {
+    assert.equal(request(fault ? '/' : target).status,400)
+    assert.equal(request('/').status,200)
+  }
+})
+
+check('scrollbars', fault => {
+  const html = request('/').body
+  assert.match(html,/<link rel="stylesheet" href="style\.css">/)
+  const css = request('/style.css').body
+  const preview = read('design/preview.html').match(/<style>([\s\S]*?)<\/style>/)[1]
+  for (const source of [fault ? css.replace('#707988','white') : css,preview]) {
+    const styles = source.replace(/\/\*[\s\S]*?\*\//g,'')
+    const root = styles.match(/:root\s*\{([^}]*)\}/)?.[1] ?? ''
+    assert.match(root,/color-scheme:\s*dark\s*;/)
+    assert.match(root,/scrollbar-width:\s*thin\s*;/)
+    assert.match(root,/scrollbar-color:\s*#707988\s+#0f1115\s*;/)
+    assert.match(styles,/::-webkit-scrollbar-thumb:hover\s*\{[^}]*#98a2b3/)
+  }
+})
 check('source', fault => {
   const stream = request('/events')
   try {

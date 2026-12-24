@@ -39,7 +39,8 @@ function eventRow(parent,e,interactive=true) {
   const color = tone(e.what)
   el(row,'span',undefined,'symbol '+color).append(icon(paths[e.what]))
   const info = el(row,'span')
-  el(info,'b',e.visitor && e.who==='person' ? 'You' : names[e.who] ?? e.who)
+  const actor = e.visitor && e.who==='person' ? 'You' : names[e.who] ?? e.who
+  el(info,'b',e.what==='delivered' ? actor+' ' : actor)
   el(info,'span',describe(e), color)
   if (interactive) {
     if (parent===content && e.clock) el(info,'small',e.clock)
@@ -76,7 +77,6 @@ function show(view) {
   $('#latest').hidden = true
   $('#detail').hidden = false
   details()
-  content.scrollTop = 0
   $('#return').focus({preventScroll:true})
   if (matchMedia('(max-width: 950px)').matches) $('aside').scrollIntoView({block:'nearest'})
 }
@@ -108,7 +108,8 @@ function details() {
   if (content.view === stack.at(-1) && (focused || content.matches(':active'))) return
   const sameView = content.view === stack.at(-1)
   content.view = stack.at(-1)
-  const top = sameView ? content.scrollTop : 0
+  const scroller = getComputedStyle(content).overflowY === 'visible' ? document.scrollingElement : content
+  const top = sameView ? scroller.scrollTop : 0
   const height = content.scrollHeight
   content.replaceChildren()
   const head = text => el(content,'h2',text)
@@ -156,6 +157,8 @@ function details() {
         el(content,'h3','Owner instructions')
         note(wallet.told)
       }
+      el(content,'h3','Received this run')
+      rows(state.events.filter(e => e.what==='delivered' && e.buyer===target))
       for (const kind of wallet.limit ? ['paid','refused'] : ['paid']) {
         el(content,'h3',kind==='paid'?'Last purchases':'Last refusals')
         rows(state.events.filter(e => e.who===target && e.what===kind).slice(0,4))
@@ -172,7 +175,7 @@ function details() {
     el(content,'h3',first.item?'Payment steps':'Event details')
     for (const e of steps) eventRow(content,e,false)
   }
-  content.scrollTop = history && top > 0 ? top + content.scrollHeight - height : top
+  scroller.scrollTop = history && top > 0 ? top + content.scrollHeight - height : top
 }
 content.onpointerup = () => requestAnimationFrame(details)
 content.onfocusout = () => requestAnimationFrame(details)
