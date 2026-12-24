@@ -1,0 +1,97 @@
+{
+ "agents": [
+  {
+   "name": "news-agent",
+   "told": "Every two hours, buy one article about energy. Nothing else.",
+   "start": "0.020000",
+   "given": "0.000000",
+   "spent": "0.006240",
+   "end": "0.013760",
+   "payments": 12,
+   "limit": "0.007000",
+   "refused": {
+    "DomainNotAllowed": 1,
+    "PayToMismatch": 1,
+    "RateLimited": 8,
+    "ExceedsDailyBudget": 24,
+    "Paused": 3
+   }
+  },
+  {
+   "name": "data-agent",
+   "told": "Every hour, buy the price table and tell me what changed.",
+   "start": "0.020000",
+   "given": "0.010000",
+   "spent": "0.003520",
+   "end": "0.026480",
+   "payments": 16,
+   "limit": "0.004000",
+   "refused": {
+    "ExceedsDailyBudget": 8
+   }
+  },
+  {
+   "name": "support-agent",
+   "told": "Translate the pages customers send. Pay at most 0.001 ZEC a page.",
+   "start": "0.020000",
+   "given": "0.000000",
+   "spent": "0.003280",
+   "end": "0.016720",
+   "payments": 4,
+   "limit": "0.006000",
+   "refused": {
+    "ExceedsPerCall": 1
+   }
+  }
+ ],
+ "person": {
+  "start": "0.010000",
+  "end": "0.008140"
+ },
+ "shops": [
+  {
+   "name": "newspaper",
+   "sales": 12,
+   "zec_in": "0.006000",
+   "usd_out": "0.300",
+   "contract": "contract:shared",
+   "payout": "bnb:newspaper"
+  },
+  {
+   "name": "data-shop",
+   "sales": 17,
+   "zec_in": "0.004200",
+   "usd_out": "0.210",
+   "contract": "contract:shared",
+   "payout": "bnb:data-shop"
+  },
+  {
+   "name": "translator",
+   "sales": 5,
+   "zec_in": "0.004000",
+   "usd_out": "0.200",
+   "contract": "contract:shared",
+   "payout": "bnb:translator"
+  }
+ ],
+ "contract": {
+  "float_left": "99.290",
+  "paid_today": "0.710"
+ },
+ "fees": "0.000700",
+ "scammer": "0.000000",
+ "hijacked_purchases": 8,
+ "hijacked_zec": "0.004160",
+ "day_total": "0.014900",
+ "events": 154,
+ "checks": {
+  "no ZEC appears or disappears": true,
+  "no test dollar appears or disappears": true,
+  "the scammer receives nothing": true,
+  "no agent passes its own 24-hour limit": true,
+  "each invoice is paid to the shop at most once": true,
+  "the shop is paid only after three confirmations": true,
+  "every delivery was paid in full, and every full payment delivered": true,
+  "each shop received dollars for exactly what it delivered": true
+ }
+}
