@@ -35,63 +35,53 @@ export const sampleWallet = {
 }
 
 // The generator owns the network parameters (seconds). Replay time is in ms.
-const {firstBlock, blockInterval, confirmations} = summary.network
+const {minAge, blockInterval, confirmations} = summary.network
 const period = blockInterval * 1000
-const depthTime = (firstBlock + (confirmations - 1) * blockInterval) * 1000
-const lead = 14000 // synthetic request and wallet steps before a recorded decision
-const firstPulse = (lead + firstBlock * 1000) % period || period
-const pulseAt = block => firstPulse + (block - 1) * period
-const blockAt = at => 1 + (at - firstPulse) / period
-const paymentSlot = earliest => lead + Math.ceil((earliest - lead) / period) * period
+const lead = summary.requestLead * 1000
+const pulseAt = block => block * period
+const blockAt = at => at / period
 
-// Align full payments to one block clock. Within each invoice, translate
-// all recorded times by a single offset, including any earlier instalment.
+// Only visitor payments need a new mining time. Recorded purchases carry
+// their own start and mining times. Translate the whole invoice together.
 function purchases(input, group, start) {
-  const queue = [], starts = new Map(), full = new Map()
+  const queue = [], starts = new Map()
   const add = (at, event) => queue.push({at, event})
-  for (const row of input) if (row.what === 'paid') full.set(row.invoice ?? group, row)
-  let cursor = start
   for (const [i,row] of input.entries()) {
     const {what, who, site, item, invoice, t, clock} = row
     const key = invoice ?? group ?? i
     const e = {...row, group:key}
     const request = {what:'request', who, site, item, invoice, group:key, t, clock}
+    const recorded = t != null
+    const at = recorded ? row.replay * 1000 : start
     if (what === 'paid') {
-      const final = full.get(key)
-      if (!starts.has(key)) {
-        const span = ((final.t ?? 0) - (t ?? 0)) * 1000
-        const at = paymentSlot(cursor + lead + span)
-        starts.set(key, {at, t:final.t, who})
-        cursor = at - span - lead + 10000
-      }
+      if (!starts.has(key)) starts.set(key, {at:recorded ? at : start + lead, t, who})
       const origin = starts.get(key)
-      const at = t == null ? origin.at : origin.at + (t - origin.t) * 1000
-      add(t == null ? start : at - lead, request)
-      add(at - 4000, {...request, what:'checked'})
-      add(at, e)
-      if (row === final) {
-        const first = blockAt(at + firstBlock * 1000)
+      const sent = origin.at + (recorded ? (t - origin.t) * 1000 : 0)
+      add(sent - lead, request)
+      add(sent - 4000, {...request, what:'checked'})
+      add(sent, e)
+    } else if (['delivered','underpaid','payout'].includes(what)) {
+      const origin = starts.get(key)
+      const time = recorded ? origin.at + (t - origin.t) * 1000 : origin.at
+      if (what === 'payout') {
+        if (recorded && time !== origin.due) throw Error('Payout before confirmation depth or off block for ' + key)
+        add(origin.due, e)
+        continue
+      }
+      add(time, {...e, buyer:row.to ?? origin.who})
+      if (what === 'delivered') {
+        const first = recorded ? blockAt(origin.at + (row.mined - origin.t) * 1000)
+          : Math.ceil(blockAt(time + minAge * 1000))
         for (let count = 1; count <= confirmations; count++) {
           const block = first + count - 1
           add(pulseAt(block), {what:'confirmation', who:'zcash', invoice, group:key,
             block, count, required:confirmations})
         }
+        origin.due = pulseAt(first + confirmations - 1)
       }
-    } else if (['delivered','underpaid','payout'].includes(what)) {
-      const origin = starts.get(key)
-      const payout = what === 'payout'
-      const offset = t == null ? (payout ? depthTime : 0) : (t - origin.t) * 1000
-      if (payout && offset < depthTime) {
-        throw Error('Payout before confirmation depth for ' + key)
-      }
-      add(origin.at + offset, payout ? e : {...e, buyer:row.to ?? origin.who})
-    } else if (what === 'refused') {
-      add(cursor, {...request, walletOnly:true})
-      add(cursor + 2000, e)
-      cursor += row.why === 'hijacked' ? 2500 : 10000
     } else {
-      add(cursor, e)
-      cursor += 10000
+      if (what === 'refused') add(at - 2000, {...request, walletOnly:true})
+      add(at, e)
     }
   }
   return queue

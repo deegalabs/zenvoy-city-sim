@@ -122,7 +122,7 @@ export function city(root, select) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const pieces = new Set()
   let board, tracks, cargo, arrivals, phone, now=0, frame, last, playing=false
-  let network, pulse, badge, waiting = new Map(), pulseEnd = 0, confirmed, confirmedEnd = 0
+  let network, pulse, badge, block, waiting = new Map(), pulseEnd = 0, confirmed, confirmedEnd = 0
   const line = (points,color,type,layer=tracks) => {
     const g = svg('g',{},layer)
     // Align the dashes along shared sections of the request paths.
@@ -161,18 +161,24 @@ export function city(root, select) {
   }
   function showWaiting() {
     badge.replaceChildren()
-    const status = confirmed ?? waiting.values().next().value?.status
-    const count = waiting.size+' pending'
-    network.g.setAttribute('aria-label',names.zcash+' · '+count+(status?' · '+status:''))
-    if (phone) network.label.textContent = waiting.size ? 'Zcash · '+count : 'Zcash'
-    if (!status) return
-    const width = phone ? 118 : 192, height = phone ? 20 : 29
+    const next = waiting.values().next().value?.status
+    const status = confirmed ? confirmed+' confirmations'
+      : next && next!=='Waiting for block' ? 'next: '+next+' confirmations' : next
+    const count = waiting.size+' waiting'
+    const number = block == null ? '' : 'Block '+block
+    network.g.setAttribute('aria-label',[names.zcash,number,count,status].filter(Boolean).join(' · '))
+    if (phone) network.label.textContent = ['Zcash',number].filter(Boolean).join(' · ')
+    const width = phone ? 132 : 248, height = phone ? 18 : 29
     function tag(y, text, fill) {
       svg('rect',{x:-width/2,y:y-height/2,width,height,rx:6,fill:'#171a21',stroke:fill},badge)
-      svg('text',{y:y+(phone?4:6),fill,'font-size':phone?12:18,'font-weight':600},badge,text)
+      const label = svg('text',{y:y+(phone?4:6),fill,'font-size':phone?12:18,'font-weight':600},badge,text)
+      if (phone && text.length>18) {
+        label.setAttribute('textLength',width-10)
+        label.setAttribute('lengthAdjust','spacingAndGlyphs')
+      }
     }
-    if (waiting.size && !phone) tag(132,count,gold)
-    tag(phone?76:165,status,confirmed?mint:gold)
+    if (waiting.size || (!phone && number)) tag(phone?61:132,phone ? count : [number,count].filter(Boolean).join(' · '),gold)
+    if (status) tag(phone?81:165,status,confirmed?mint:gold)
   }
   function draw() {
     phone = compact.matches
@@ -187,8 +193,9 @@ export function city(root, select) {
       object(wallet(owner),person?'phone':'wallet',phone ? 0.48:.72,phone?55:79,person?'NoirWallet':'Zenvoy',person?'':'402',owner)
     }
     object('scammer','terminal',phone ? 0.4:.55,phone?55:78,'Scammer')
-    network = object('zcash','zcash',phone ? 0.50:.88,phone?59:106,phone?'Zcash':names.zcash,null,'zcash')
+    network = object('zcash','zcash',phone ? 0.50:.88,phone?46:106,phone?'Zcash':names.zcash,null,'zcash')
     pulse = svg('circle',{stroke:gold,'stroke-width':4,opacity:0,'pointer-events':'none'},network.g)
+    network.g.append(network.label)
     badge = svg('g',{},network.g)
     showWaiting()
     object('pay','service',phone ? 0.49:.93,phone?59:99,'Zenvoy','Pay',null,'Shared service')
@@ -284,6 +291,7 @@ export function city(root, select) {
     pieces.clear()
     waiting = new Map()
     pulseEnd = 0
+    block = undefined
     confirmed = undefined
     showWaiting()
     paint()
@@ -303,7 +311,11 @@ export function city(root, select) {
   return {
     clear,
     add(e,pending) {
-      if (e.what === 'block') pulseEnd = now + 2000
+      if (e.what === 'block') {
+        block = e.block
+        pulseEnd = now + 2000
+        showWaiting()
+      }
       if (e.what === 'confirmation' && e.count === e.required) {
         confirmed = confirmationText(e)
         confirmedEnd = now + 3000

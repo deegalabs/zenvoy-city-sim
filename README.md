@@ -13,7 +13,7 @@ Run `node serve.mjs` and open [the simulator](http://127.0.0.1:3000/). Set `PORT
 
 Each connection gets its own sample run. Pausing or hiding the page freezes that replay. Reconnecting starts a fresh run. Only gaps between purchases are shortened. Within an invoice the source preserves the recorded intervals, including the time between instalments. Request and wallet steps precede the recorded decision. Delivery and payout come from separate records.
 
-The sample schedules full payments one block interval apart so they share a block clock and each takes the same time to reach its first confirmation. Visitor requests use the next available payment time after the request and wallet steps. The timing parameters come from `data/sim.py` via `data/out/summary.json`. Regenerate both sample files with `(cd data && python3 sim.py)`.
+The sample starts a new purchase every 10 seconds. Blocks arrive every 25 seconds. A full payment enters the first block at least 20 seconds after it was sent. The shop receives its payout on the third confirmation. `data/sim.py` records the replay times and supplies the network parameters for visitor purchases. Regenerate both sample files with `(cd data && python3 sim.py)`.
 
 The balance includes actual fees. The 24-hour limit reserves the maximum fee for each payment, as in `data/sim.py`. Funding adds 0.01 sample ZEC. Visitor purchases use the sample NoirWallet balance left after reserving the recorded purchases.
 

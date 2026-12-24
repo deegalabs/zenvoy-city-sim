@@ -1,13 +1,14 @@
 {
  "network": {
-  "firstBlock": 36,
+  "minAge": 20,
   "blockInterval": 25,
   "confirmations": 3
  },
+ "requestLead": 14,
  "agents": [
   {
    "name": "news-agent",
-   "told": "Every two hours, buy one article about energy. Nothing else.",
+   "told": "At each scheduled time, buy one article about energy. Nothing else.",
    "start": "0.020000",
    "given": "0.000000",
    "spent": "0.006240",
@@ -17,14 +18,14 @@
    "refused": {
     "DomainNotAllowed": 1,
     "PayToMismatch": 1,
-    "RateLimited": 8,
-    "ExceedsDailyBudget": 24,
+    "RateLimited": 9,
+    "ExceedsDailyBudget": 30,
     "Paused": 3
    }
   },
   {
    "name": "data-agent",
-   "told": "Every hour, buy the price table and tell me what changed.",
+   "told": "Buy the price table and tell me what changed.",
    "start": "0.020000",
    "given": "0.010000",
    "spent": "0.003520",
@@ -40,9 +41,9 @@
    "told": "Translate the pages customers send. Pay at most 0.001 ZEC a page.",
    "start": "0.020000",
    "given": "0.000000",
-   "spent": "0.003280",
-   "end": "0.016720",
-   "payments": 4,
+   "spent": "0.005740",
+   "end": "0.014260",
+   "payments": 7,
    "limit": "0.006000",
    "refused": {
     "ExceedsPerCall": 1
@@ -51,44 +52,44 @@
  ],
  "person": {
   "start": "0.010000",
-  "end": "0.008140"
+  "end": "0.002420"
  },
  "shops": [
   {
    "name": "newspaper",
-   "sales": 12,
-   "zec_in": "0.006000",
-   "usd_out": "0.300",
+   "sales": 17,
+   "zec_in": "0.008500",
+   "usd_out": "0.425",
    "contract": "contract:shared",
    "payout": "bnb:newspaper"
   },
   {
    "name": "data-shop",
-   "sales": 17,
-   "zec_in": "0.004200",
-   "usd_out": "0.210",
+   "sales": 20,
+   "zec_in": "0.004800",
+   "usd_out": "0.240",
    "contract": "contract:shared",
    "payout": "bnb:data-shop"
   },
   {
    "name": "translator",
-   "sales": 5,
-   "zec_in": "0.004000",
-   "usd_out": "0.200",
+   "sales": 11,
+   "zec_in": "0.008800",
+   "usd_out": "0.440",
    "contract": "contract:shared",
    "payout": "bnb:translator"
   }
  ],
  "contract": {
-  "float_left": "99.290",
-  "paid_today": "0.710"
+  "float_left": "98.895",
+  "paid_today": "1.105"
  },
- "fees": "0.000700",
+ "fees": "0.000980",
  "scammer": "0.000000",
- "hijacked_purchases": 8,
- "hijacked_zec": "0.004160",
- "day_total": "0.014900",
- "events": 154,
+ "hijacked_purchases": 1,
+ "hijacked_zec": "0.000520",
+ "day_total": "0.023080",
+ "events": 203,
  "checks": {
   "no ZEC appears or disappears": true,
   "no test dollar appears or disappears": true,

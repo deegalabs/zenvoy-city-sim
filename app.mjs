@@ -1,4 +1,4 @@
-import {agents, shops, names, items, labels, newRun, apply, paymentKey, zec, dollars, describe, tone, write, transactions} from './model.mjs'
+import {agents, shops, names, items, labels, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, transactions} from './model.mjs'
 import {city} from './city.mjs'
 
 const $ = selector => document.querySelector(selector)
@@ -10,7 +10,6 @@ const el = (parent, tag, text, cls) => {
   return node
 }
 const paths = {
-  block:'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10',
   confirmation:'M4 12l4 4L18 6M12 16l2 2 8-9',
   request:'M5 11a7 7 0 1 1 14 0 7 7 0 1 1-14 0M16 16l5 5',
   checked:'m5 12 5 5 9-10', paid:'M5 19 19 5M6 5h13v13',
@@ -45,12 +44,12 @@ function eventRow(parent,e,interactive=true,status) {
   el(info,'b',status ? actor+' → '+names[e.site] : actor)
   el(info,'span',status ?? describe(e), color)
   if (status) el(info,'small',paymentKey(e)+' · '+zec(e.zec))
-  if (e.what==='confirmation' && interactive) el(info,'small',paymentKey(e))
-  if (e.what==='delivered' && parent===content) el(info,'small',items[e.item]+' → '+names[e.buyer])
+  if (e.what==='confirmation' && interactive && !e.advances) el(info,'small',paymentKey(e))
+  if (e.what==='delivered' && !interactive) el(info,'small','Sent when the payment was seen')
   if (interactive) {
     if (parent===content && e.clock) el(info,'small',e.clock)
     row.append(icon('m9 6 6 6-6 6'))
-    row.onclick = () => show({payment:paymentKey(e)})
+    row.onclick = () => show(e.advances ? {block:e.block} : {payment:paymentKey(e)})
   } else {
     if (e.what==='paid' && e.fee != null) el(info,'small','Fee · '+zec(e.fee))
     if (e.what==='checked' && e.who !== 'person') el(info,'small','Shop, address, price, request rate and 24-hour limit passed.')
@@ -66,10 +65,11 @@ function eventRow(parent,e,interactive=true,status) {
 function recent() {
   // A focused row keeps its identity even as the stream advances.
   if (!state || $('#latest').hidden || latest.contains(document.activeElement) || latest.matches(':active')) return
-  const count = Math.max(1,Math.min(10, Math.floor(latest.clientHeight / 70)))
   const fragment = document.createDocumentFragment()
-  for (const e of state.events.slice(0,count)) eventRow(el(fragment,'li'),e)
+  for (const e of activityRows(state.events).slice(0,10)) eventRow(el(fragment,'li'),e)
   latest.replaceChildren(fragment)
+  // Keep only whole rows, including padding and any wrapped lines.
+  while (latest.childElementCount>1 && latest.scrollHeight>latest.clientHeight) latest.lastChild.remove()
 }
 new ResizeObserver(recent).observe(latest)
 latest.onpointerup = () => requestAnimationFrame(recent)
@@ -108,7 +108,7 @@ document.addEventListener('keydown', e => {
 
 function details() {
   if (!stack.length) return
-  const {target,payment,history} = stack.at(-1)
+  const {target,payment,history,block} = stack.at(-1)
   const focused = content.querySelector('button:focus')
   if (content.view === stack.at(-1) && (focused || content.matches(':active'))) return
   const sameView = content.view === stack.at(-1)
@@ -131,7 +131,14 @@ function details() {
   if (history) {
     head('Run history')
     note('Run '+state.run+' · Latest first')
-    rows(state.events)
+    rows(activityRows(state.events,true))
+  } else if (block!=null) {
+    head('Block '+block)
+    for (const step of state.events.filter(e=>e.what==='confirmation' && e.block===block)) {
+      const paid = state.payments.get(paymentKey(step)).findLast(e=>e.what==='paid')
+      if (paid) eventRow(content,paid,true,confirmationText(step)+' confirmations')
+      else eventRow(content,step)
+    }
   } else if (target==='zcash') {
     head(names.zcash)
     if (state.block != null) field('Latest block',state.block)

@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
 import {server} from './serve.mjs'
 import {rows, sample, wallets, schedule, sampleWallet} from './sample.mjs'
-import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops} from './model.mjs'
+import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops, names, activityRows} from './model.mjs'
 import {city, layout} from './city.mjs'
 
 const read = file => readFileSync(new URL(file,import.meta.url),'utf8')
@@ -26,6 +26,14 @@ function check(name, test) {
   console.log('PASS',name,'(fault caught)')
 }
 
+check('opening', fault => {
+  const run = replay()
+  run.until(45000)
+  run.close()
+  const buyers = new Set(run.log.filter(({e}) => e.what==='paid' && !(fault && e.who==='person')).map(({e}) => e.who))
+  assert.deepEqual(buyers,new Set(wallets.map(w=>w.name)))
+})
+
 check('overlap', fault => {
   const active = new Map()
   let peak = 0, duringPayout = false
@@ -37,7 +45,9 @@ check('overlap', fault => {
     if (e.what === 'paid') {
       if (fault) active.clear()
       active.set(e.invoice,e.who)
-      assert.ok(active.size <= 4)
+      // Up to 95 seconds to payout at the fastest cadence, plus the split invoice.
+      assert.ok(active.size <= Math.ceil(95000/8000) + 1)
+      assert.ok(new Set(active.values()).size <= 4)
       peak = Math.max(peak, new Set(active.values()).size)
     }
   }
@@ -81,6 +91,58 @@ function replay() {
   return {log,until,...stream}
 }
 
+function day() {
+  const run = replay()
+  run.until(plan.at(-1).at)
+  run.close()
+  return run.log.slice(1)
+}
+
+for (const [field,minimum] of [['who',3],['site',2]]) {
+  check(field==='who'?'active-buyers':'active-shops', fault => {
+    const state = fresh(), log = day()
+    const hijack = log.find(s=>s.e.why==='hijacked' && s.e.site==='newspaper').at
+    const sends = log.filter(s=>s.e.what==='paid')
+    // A sliding window can lose activity only when an event leaves its left edge.
+    let cursor = 0
+    for (const start of [0,...new Set(log.map(s=>s.at+1))]) {
+      if (start+60000>hijack) break
+      while (log[cursor].at<start) apply(state,log[cursor++].e)
+      const active = [...state.waiting.values()].map(w=>w.paid)
+      for (const {at,e} of sends) if (at>=start && at<start+60000) active.push(e)
+      if (fault && start>150000) active.fill(active[0])
+      assert.ok(new Set(active.map(e=>e[field])).size>=minimum,field+' at '+start)
+    }
+  })
+}
+
+check('cadence', fault => {
+  const starts = new Map()
+  for (const {at,e} of day()) {
+    if (e.what==='paid' && !starts.has(e.invoice)) starts.set(e.invoice,at)
+  }
+  const times = [...starts.values()]
+  if (fault) times[2] += 3000
+  for (let i=1;i<times.length;i++) {
+    const gap = times[i]-times[i-1]
+    assert.ok(gap>=8000 && gap<=12000,'Purchase gap '+gap)
+  }
+  assert.deepEqual([...starts.keys()],[...new Set(paid.map(e=>e.invoice))])
+  const ordinary = paid.filter(e=>e.who==='person' && e.invoice!==from('underpaid')[0].invoice)
+  assert.deepEqual(new Set(ordinary.map(e=>e.site)),new Set(shops))
+  assert.ok(total(paid.filter(e=>e.who==='person'),e=>e.zec+e.fee)<=wallets.find(w=>w.name==='person').balance)
+})
+
+check('burst', fault => {
+  const log = day()
+  const attempts = log.filter(({e})=>e.why==='hijacked' && e.site==='newspaper')
+  assert.equal(attempts.length,40)
+  if (fault) attempts[3].at += 1500
+  for (let i=1;i<attempts.length;i++) assert.equal(attempts[i].at-attempts[i-1].at,1000)
+  const others = log.filter(({at,e})=>at>attempts[0].at && at<attempts.at(-1).at && e.what==='paid')
+  assert.equal(new Set(others.map(s=>s.e.who)).size,3)
+})
+
 check('depth', fault => {
   const state = fresh()
   const paidOut = new Set()
@@ -104,25 +166,28 @@ check('depth', fault => {
 })
 
 check('intervals', fault => {
-  const run = replay()
-  run.until(plan.at(-1).at)
-  run.close()
+  const log = day()
   for (const payout of from('payout')) {
-    const steps = run.log.filter(s=>s.e.invoice===payout.invoice)
+    const steps = log.filter(s=>s.e.invoice===payout.invoice)
     const payment = steps.findLast(s=>s.e.what==='paid')
     const sent = steps.find(s=>s.e.what==='payout')
     if (fault) sent.at -= 1000
-    assert.equal(sent.at-payment.at,86000)
+    assert.equal(sent.at-payment.at,(payout.t-payment.e.t)*1000)
     for (const {at,e} of steps.filter(s=>['paid','underpaid','delivered','payout'].includes(s.e.what))) {
       assert.equal(at-payment.at,(e.t-payment.e.t)*1000)
     }
     const delivery = steps.find(s=>s.e.what==='delivered')
     assert.equal(delivery.at,payment.at)
-    assert.equal(describe(delivery.e),'Delivered when the payment was seen')
+    const {item,to} = delivery.e
+    const recipient = to==='person' ? 'a person' : names[to]
+    assert.equal(describe(delivery.e),'Delivered '+(item==='article'?'an ':'a ')+items[item]+' to '+recipient)
   }
   // A later row must move the event by the same amount, even with identical routes.
-  const later = schedule(rows.slice(0,3).map(e=>e.what==='payout'?{...e,t:e.t+7}:e))
-  assert.equal(later.at(-1).at-later.find(s=>s.event.what==='paid').at,93000)
+  const first = rows.filter(e=>e.invoice===paid[0].invoice)
+  const delay = what => first.map(e=>e.what===what?{...e,t:e.t+7}:e)
+  const later = schedule(delay('delivered'))
+  assert.equal(later.find(s=>s.event.what==='delivered').at-later.find(s=>s.event.what==='paid').at,7000)
+  assert.throws(()=>schedule(delay('payout')),/off block/)
 })
 
 check('blocks', fault => {
@@ -132,10 +197,9 @@ check('blocks', fault => {
   run.until(plan.at(-1).at)
   run.close()
   let pulse, count = 0
-  const payments = new Map()
+  const first = new Map()
   for (const {e,at} of run.log) {
     const key = paymentKey(e)
-    if (e.what==='paid') payments.set(key,at)
     if (e.what==='block') {
       if (pulse) assert.equal(at-pulse.at,25000)
       pulse = {at,block:e.block}
@@ -144,12 +208,55 @@ check('blocks', fault => {
       assert.equal(e.required,3)
       assert.equal(e.block,pulse.block)
       assert.equal(fault?at+1:at,pulse.at)
-      assert.equal(at-payments.get(key),[36000,61000,86000][e.count-1])
+      if (e.count===1) first.set(key,at)
+      assert.equal(at-first.get(key),(e.count-1)*25000)
       count++
     }
-    if (e.what==='payout') assert.equal(at-payments.get(key),86000)
+    if (e.what==='payout') assert.equal(at,first.get(key)+50000)
   }
   assert.equal(count,3*(from('payout').length+1))
+})
+
+check('mining', fault => {
+  const run = replay()
+  // A visitor just on the cutoff and another one millisecond too late.
+  for (const at of [16000,16001]) {
+    run.until(at)
+    run.control('buy','newspaper')
+  }
+  run.until(plan.at(-1).at)
+  run.close()
+  const sent = new Map(), waits = []
+  for (const {at,e} of run.log) {
+    const key = paymentKey(e)
+    if (e.what==='paid') sent.set(key,at)
+    if (e.what!=='confirmation' || e.count!==1) continue
+    const age = at - sent.get(key) + (fault ? 25000 : 0)
+    assert.ok(age>=20000 && age<=45000,'Mining delay '+age)
+    assert.equal(at,Math.ceil((sent.get(key)+20000)/25000)*25000)
+    waits.push(age)
+  }
+  assert.equal(waits.length,from('delivered').length+2)
+  assert.ok(waits.includes(20000) && waits.includes(44999))
+})
+
+check('payout-block', fault => {
+  const final = new Map()
+  let pulse, count = 0
+  for (const {at,e} of day()) {
+    if (e.what==='block') pulse = {at,block:e.block}
+    if (e.what==='confirmation' && e.count===3 && e.required===3) {
+      final.set(e.invoice,{at,block:e.block})
+    }
+    if (e.what==='payout') {
+      assert.deepEqual(final.get(e.invoice),pulse)
+      assert.equal(fault ? at+1 : at,pulse.at)
+      final.delete(e.invoice)
+      count++
+    }
+  }
+  assert.equal(count,from('delivered').length)
+  assert.equal(final.size,0)
 })
 
 check('pause', fault => {
@@ -165,8 +272,44 @@ check('pause', fault => {
   assert.deepEqual(run.log.slice(before,before+2).map(s=>s.e.what),['block','confirmation'])
   run.until(first+110000)
   const sent = run.log.find(s=>s.e.what==='payout')
-  assert.equal(sent.at-run.log.find(s=>s.e.what==='paid').at,86000+60000)
+  assert.equal(sent.at,plan.find(s=>s.e.what==='payout').at+60000)
   run.close()
+})
+
+check('joined-refusals', fault => {
+  const state = fresh()
+  let largest = 0
+  for (const {e} of day()) {
+    apply(state,e)
+    if (e.what!=='refused') continue
+    const list = activityRows(state.events).filter(r=>r.what==='refused')
+    if (fault && list[0].times>1) list[0].times--
+    assert.equal(total(list,r=>r.times),state.refusals)
+    largest = Math.max(largest,list[0].times)
+    if (list[0].times>1) assert.equal(describe(list[0]),describe(e)+' · '+list[0].times+' times')
+  }
+  assert.ok(largest>1)
+  assert.equal(state.refusals,from('refused').length)
+  const refusal = from('refused')[0]
+  const different = [refusal,{...refusal,who:'data-agent'},refusal,{...refusal,reason:'Paused'},refusal,paid[0],refusal]
+  assert.equal(activityRows(different).length,different.length)
+})
+
+check('joined-confirmations', fault => {
+  const state = account(day().map(s=>s.e))
+  const list = activityRows(state.events)
+  assert.ok(!list.some(e=>e.what==='block'))
+  const groups = list.filter(e=>e.what==='confirmation')
+  const confirmations = state.events.filter(e=>e.what==='confirmation')
+  assert.equal(groups.length,new Set(confirmations.map(e=>e.block)).size)
+  assert.ok(groups.some(e=>e.advances.length>1))
+  if (fault) groups[0].advances.pop()
+  for (const group of groups) {
+    const expected = confirmations.filter(e=>e.block===group.block)
+    assert.deepEqual(group.advances,expected)
+    const n = expected.length
+    assert.equal(describe(group),'Block '+group.block+' · '+n+(n===1?' payment':' payments')+' advanced')
+  }
 })
 
 check('refusal', fault => {
@@ -226,9 +369,10 @@ check('pulse', fault => {
         assert.ok(shows(e.count+' of 3'))
         assert.equal(ring.opacity,1)
       }
-      if (e.what==='payout') break
+      if (e.what==='payout' && e.invoice===paid[1].invoice) break
     }
-    assert.ok(shows('3 pending') && shows('3 of 3'))
+    assert.equal(state.block,4)
+    assert.ok(shows('Block 4') && shows(state.waiting.size+' waiting') && shows('3 of 3 confirmations'))
     frame(0)
     frame(500)
     map.play(false)
@@ -239,9 +383,9 @@ check('pulse', fault => {
     frame(60000)
     frame(63000)
     assert.equal(ring.opacity,0)
-    assert.ok(shows('2 of 3'))
+    assert.ok(shows('next: 2 of 3 confirmations'))
     map.clear()
-    assert.ok(!shows('pending') && !shows('2 of 3'))
+    assert.ok(!shows('waiting') && !shows('Block 4') && !shows('2 of 3'))
   })
 })
 
@@ -330,7 +474,7 @@ check('duplicates', fault => {
     assert.equal(b.balance,expected.buyers[id].balance)
     assert.equal(b.used,expected.buyers[id].used)
   }
-  const split = s.payments.get('translator-6')
+  const split = s.payments.get(from('underpaid')[0].invoice)
   assert.equal(split.filter(e=>e.what==='paid').length,2)
   assert.equal(split.filter(e=>e.what==='delivered').length,1)
 })

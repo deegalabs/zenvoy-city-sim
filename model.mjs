@@ -83,17 +83,47 @@ export const tone = what => ({
   paid:'gold', funded:'gold', checked:'gold', payout:'blue', refused:'red', delivered:'delivery'
 })[what] ?? ''
 
+// Project the newest-first feed without changing the individual payment steps.
+// Wallet-only requests accompany refusals and would split every burst.
+export function activityRows(events, history=false) {
+  const rows = [], blocks = new Map()
+  for (const e of events) {
+    if (e.what==='block' || (!history && e.walletOnly)) continue
+    if (e.what==='confirmation') {
+      if (!blocks.has(e.block)) {
+        const advances = []
+        rows.push({...e,advances})
+        blocks.set(e.block,advances)
+      }
+      blocks.get(e.block).push(e)
+    } else if (!history && e.what==='refused') {
+      const prev = rows.at(-1)
+      if (prev?.what==='refused' && prev.who===e.who && prev.reason===e.reason) prev.times++
+      else rows.push({...e,times:1})
+    } else rows.push(e)
+  }
+  return rows
+}
+
 export function describe(e) {
   const item = items[e.item] ?? e.item
+  const product = (item === 'article' ? 'an ' : 'a ') + item
   switch (e.what) {
-    case 'request': return 'Requested ' + (item === 'article' ? 'an ' : 'a ') + item
+    case 'request': return 'Requested ' + product
     case 'checked': return e.who === 'person' ? 'Approved in NoirWallet' : 'Zenvoy402 checked the rules'
     case 'paid': return 'Sent ' + zec(e.zec)
-    case 'delivered': return 'Delivered when the payment was seen'
+    case 'delivered': {
+      const recipient = e.buyer ?? e.to
+      return 'Delivered '+product+' to '+(recipient==='person' ? e.visitor?'you':'a person' : names[recipient])
+    }
     case 'block': return 'Block ' + e.block
-    case 'confirmation': return confirmationText(e) + ' · Block ' + e.block
+    case 'confirmation': {
+      const n = e.advances?.length
+      return n ? 'Block '+e.block+' · '+n+(n===1?' payment':' payments')+' advanced'
+        : confirmationText(e) + ' · Block ' + e.block
+    }
     case 'payout': return 'Received ' + dollars(e.usd) + ' in test dollars'
-    case 'refused': return 'Refused · ' + (rules[e.reason] ?? e.reason)
+    case 'refused': return 'Refused · ' + (rules[e.reason] ?? e.reason) + (e.times>1 ? ' · '+e.times+' times' : '')
     case 'funded': return 'Gave ' + zec(e.zec) + ' to ' + names[e.to]
     case 'paused': return 'Paused the news wallet'
     case 'message': return e.text
