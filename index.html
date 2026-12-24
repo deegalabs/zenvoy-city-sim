@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Zenvoy · City simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+<svg width="0" height="0" class="library" fill="none" aria-hidden="true">
+  <defs>
+    <!--objects-->
+    <g id="person" fill="url(#ceramic)" stroke="#e4ecf7"><path d="M-34 44C-34 6-20-8 0-8S34 6 34 44C20 58-20 58-34 44Z"/><circle cy="-32" r="21"/></g>
+    <g id="phone" transform="matrix(.866 .5 -.866 .5 0 0)">
+      <rect x="-34" y="-58" width="68" height="116" rx="10" transform="translate(6 6)" fill="#0b0d11" stroke="#828b9c"/>
+      <rect x="-34" y="-58" width="68" height="116" rx="10" fill="#21252e" stroke="#828b9c" stroke-width="2"/>
+      <rect x="-26" y="-46" width="52" height="90" rx="4" fill="#101722" stroke="#5d6472"/>
+      <circle r="14" cy="-6" stroke="#f4b728" stroke-width="3"/>
+    </g>
+    <g id="wallet" transform="scale(.42) translate(-320 -260)"><use href="#bottom"/><use href="#core"/><use href="#cover"/></g>
+    <g id="service" transform="scale(.68) translate(-160 -130)"><use href="#receipt"/></g>
+    <g id="zcash"><use href="#vault"/><use href="#lid"/></g>
+    <g id="ask"><circle r="17" fill="#f3f4f7" stroke="#0b0d11" stroke-width="3"/><path d="M-5-4a5 5 0 1 1 7 4l-2 2v1M0 8v.2" stroke="#171a21" stroke-width="3"/></g>
+    <g id="usd"><circle r="18" fill="#acd6ff" stroke="#e4f2ff" stroke-width="2"/><text y="8" fill="#16304a" font-size="23" font-weight="bold">$</text></g>
+    <g id="check" stroke="#f4b728"><circle r="17" fill="#171a21" stroke-width="3"/><path d="M-8 0l6 6 11-12" stroke-width="4"/></g>
+    <g id="stop" stroke="#ff7a7a"><circle r="18" fill="#171a21" stroke-width="3"/><path d="M-7-7L7 7M7-7L-7 7" stroke-width="4"/></g>
+    <g id="cancel" stroke="#f3f4f7"><circle r="18" fill="#171a21" stroke-width="3"/><path d="M-7-7L7 7M7-7L-7 7" stroke-width="4"/></g>
+    <g id="pause"><circle r="17" fill="#f3f4f7"/><path d="M-4-7v14M4-7v14" stroke="#171a21" stroke-width="5"/></g>
+    <path id="bag" d="M5 7h14l2 14H3L5 7Zm4 2V6a3 3 0 0 1 6 0v3"/>
+    <path id="plus" d="M12 5v14M5 12h14"/>
+    <path id="activity" d="M2 12h5l3-9 4 18 3-9h5"/>
+    <path id="chevron" d="m9 6 6 6-6 6"/>
+    <path id="back" d="M21 12H3m7-7-7 7 7 7"/>
+    <path id="close" d="m6 6 12 12M18 6 6 18"/>
+    <path id="layers" d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
+  </defs>
+</svg>
+<header>
+  <h1><svg viewBox="0 0 48 48"><use href="#mark"/></svg>Zenvoy <span>City simulator</span></h1>
+  <div class="source"><span id="label"><!--label--></span><strong id="connection" role="status">Connecting…</strong></div>
+  <div class="actions">
+    <button id="toggle" disabled><i></i><span>Pause</span></button>
+    <button id="fund" disabled><svg class="icon" viewBox="0 0 24 24"><use href="#plus"/></svg>Fund an agent</button>
+    <button id="buy" class="primary" disabled><svg class="icon" viewBox="0 0 24 24"><use href="#bag"/></svg>Buy</button>
+  </div>
+</header>
+<main>
+  <section id="map" aria-label="City map">
+    <div class="maphead">
+      <h2><svg class="icon" viewBox="0 0 24 24"><use href="#layers"/></svg>City map</h2>
+      <div class="legend"><span>Request</span><span class="gold">ZEC</span><span class="blue">Test dollars</span><span class="red">Refusal</span></div>
+    </div>
+    <div class="floor">
+      <svg id="city" fill="none" role="group" aria-label="Select an agent, wallet or shop to inspect it"></svg>
+    </div>
+    <div class="stats">
+      <div class="run">Run<strong id="run">1</strong></div>
+      <div>Sales<strong id="sales">0</strong></div>
+      <div>ZEC received<strong id="zec" class="gold">0.0000</strong></div>
+      <div>Test dollars<strong id="dollars" class="blue">$0.000</strong></div>
+      <div>Refusals<strong id="refusals">0</strong></div>
+    </div>
+  </section>
+  <aside aria-label="Activity and details">
+    <section id="latest">
+      <h2><svg class="icon" viewBox="0 0 24 24"><use href="#activity"/></svg>Latest events</h2>
+      <ol id="events"></ol>
+      <button id="history">View run history<svg class="icon" viewBox="0 0 24 24"><use href="#chevron"/></svg></button>
+    </section>
+    <section id="detail" hidden>
+      <div class="detailhead"><button id="return"><svg class="icon" viewBox="0 0 24 24"><use href="#back"/></svg>Back</button>
+      <button id="dismiss" aria-label="Close details"><svg class="icon" viewBox="0 0 24 24"><use href="#close"/></svg></button></div>
+      <div id="content" tabindex="0"></div>
+    </section>
+  </aside>
+</main>
+<dialog aria-labelledby="title">
+  <form method="dialog">
+    <h2 id="title"></h2>
+    <p id="explain"></p>
+    <label for="target"></label>
+    <select id="target"></select>
+    <p id="cost"></p>
+    <div><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="confirm"></button></div>
+  </form>
+</dialog>
+<output id="notice" hidden></output>
+</body>
+</html>

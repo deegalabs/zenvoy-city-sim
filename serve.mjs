@@ -1,0 +1,46 @@
+import {pathToFileURL} from 'node:url'
+import {createServer} from 'node:http'
+import {randomUUID} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {defs} from './design/source/city.mjs'
+import {labels} from './model.mjs'
+import {sample} from './sample.mjs'
+
+// A source supplies name and open(send) -> {close(), control(action, target)}.
+// Each stream begins with run metadata followed by uniquely sequenced steps.
+const source = sample
+const sessions = new Map()
+const read = path => readFileSync(new URL(path, import.meta.url),'utf8')
+const html = read('index.html').replace('<!--objects-->', defs).replace('<!--label-->', labels[source.name])
+const assets = new Map([['/', ['text/html', html]], ...['style.css','app.mjs','city.mjs','model.mjs'].map(path =>
+  ['/'+path, [path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
+
+export const server = createServer((req,res) => {
+  const url = new URL(req.url, 'http://127.0.0.1')
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+  if (req.method === 'GET' && url.pathname === '/events') {
+    res.writeHead(200, {'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'})
+    const id = randomUUID()
+    const stream = source.open(event => res.write('data: ' + JSON.stringify(event.source ? {...event, session:id} : event) + '\n\n'))
+    sessions.set(id,stream)
+    const heartbeat = setInterval(() => res.write(': connected\n\n'), 10000)
+    res.on('close', () => {
+      clearInterval(heartbeat)
+      stream.close()
+      sessions.delete(id)
+    })
+  } else if (req.method === 'POST' && url.pathname === '/control') {
+    const stream = sessions.get(req.headers['x-session'])
+    if (!stream) return res.writeHead(409).end()
+    try {
+      stream.control(url.searchParams.get('action'),url.searchParams.get('target'))
+      res.writeHead(204).end()
+    } catch (error) { res.writeHead(error instanceof RangeError ? 422 : 400).end() }
+  } else if (req.method === 'GET' && assets.has(url.pathname)) {
+    const [type, body] = assets.get(url.pathname)
+    res.writeHead(200, {'Content-Type':type+'; charset=utf-8'}).end(body)
+  } else res.writeHead(404).end()
+})
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) server.listen(Number(process.env.PORT ?? 3000),'127.0.0.1', () =>
+  console.log('City simulator at http://127.0.0.1:' + server.address().port))

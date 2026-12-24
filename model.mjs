@@ -1,0 +1,119 @@
+// Common stream contract. Sequence numbers belong to a run, never to a chain.
+export const labels = {
+  sample: 'Sample data. No payment happens here.',
+  live: 'Testnet. The characters are scripts. The coins have no value.',
+  recording: 'Recording of a testnet run.'
+}
+export const agents = ['news-agent', 'data-agent', 'support-agent']
+export const shops = ['newspaper', 'data-shop', 'translator']
+export const names = {
+  'news-agent': 'News agent', 'data-agent': 'Data agent', 'support-agent': 'Support agent',
+  newspaper: 'Newspaper', 'data-shop': 'Data shop', translator: 'Translator',
+  person: 'A person', visitor: 'Visitor', scammer: 'Scammer', owner: 'Owner', 'scam-site': 'Scam site'
+}
+export const items = {article: 'article', 'price-table': 'price table', report: 'report', page: 'translation', prize: 'prize'}
+export const rules = {
+  Paused: 'Wallet paused', DomainNotAllowed: 'Shop not allowed', PayToMismatch: 'Wrong address',
+  ExceedsPerCall: 'Price above limit', ExceedsResourcePrice: 'Item too costly',
+  RateLimited: 'Too many requests', ExceedsDailyBudget: '24-hour limit', InsufficientFunds: 'Low balance'
+}
+export const zec = n => (n / 1e8).toFixed(8).replace(/0{1,4}$/, '') + ' ZEC'
+export function dollars(n) {
+  const s = String(n).padStart(19, '0')
+  return '$' + s.slice(0,-18) + '.' + s.slice(-18).replace(/0{1,15}$/, '')
+}
+
+export function newRun({run, source, wallets, offers}) {
+  const buyers = Object.fromEntries(wallets.map(w => [w.name, {...w, used: 0, ledger: []}]))
+  const stores = Object.fromEntries(shops.map(k => [k, {sales: 0, zec: 0, usd: 0n}]))
+  return {run, source, offers, buyers, stores, events: [], payments: new Map(), seen: new Set(),
+    sales: 0, zec: 0, usd: 0n, refusals: 0, time: 0}
+}
+
+export function apply(state, e) {
+  if (state.run !== e.run || state.seen.has(e.seq)) return false
+  state.seen.add(e.seq)
+  state.events.unshift(e)
+  const buyer = state.buyers[e.who]
+  if (e.what === 'paid') {
+    buyer.balance -= e.zec + e.fee
+    buyer.ledger.push({t: e.t, cost: e.zec + (buyer.maxFee ?? e.fee)})
+    state.stores[e.site].zec += e.zec
+    state.zec += e.zec
+  }
+  if (e.what === 'funded') state.buyers[e.to].balance += e.zec
+  if (e.what === 'refused') state.refusals++
+  if (e.what === 'paused') state.buyers[e.agent].paused = true
+  if (e.what === 'delivered') {
+    state.stores[e.who].sales++
+    state.sales++
+  }
+  if (e.what === 'payout') {
+    state.stores[e.who].usd += BigInt(e.usd)
+    state.usd += BigInt(e.usd)
+  }
+  state.time = Math.max(state.time, e.t ?? 0)
+  for (const w of Object.values(state.buyers)) {
+    w.ledger = w.ledger.filter(entry => entry.t > state.time - 86400)
+    w.used = w.ledger.reduce((sum, entry) => sum + entry.cost, 0)
+  }
+  const key = paymentKey(e)
+  if (!state.payments.has(key)) state.payments.set(key, [])
+  const steps = state.payments.get(key)
+  steps.push(e)
+  steps.sort((a,b) => a.seq - b.seq)
+  return true
+}
+
+export const paymentKey = e => e.invoice ?? e.group ?? e.seq
+export const tone = what => ({
+  paid:'gold', funded:'gold', checked:'gold', payout:'blue', refused:'red'
+})[what] ?? ''
+
+export function describe(e) {
+  const item = items[e.item] ?? e.item
+  switch (e.what) {
+    case 'request': return 'Requested ' + (item === 'article' ? 'an ' : 'a ') + item
+    case 'checked': return e.who === 'person' ? 'Approved in NoirWallet' : 'Wallet checked the rules'
+    case 'paid': return 'Sent ' + zec(e.zec)
+    case 'delivered': return 'Delivered ' + (item === 'article' ? 'an ' : 'a ') + item
+    case 'payout': return 'Received ' + dollars(e.usd) + ' in test dollars'
+    case 'refused': return 'Refused · ' + (rules[e.reason] ?? e.reason)
+    case 'funded': return 'Gave ' + zec(e.zec) + ' to ' + names[e.to]
+    case 'paused': return 'Paused the news wallet'
+    case 'message': return e.text
+    case 'cancelled': return 'Cancelled the purchase'
+    case 'underpaid': return 'Still needs ' + zec(e.missing)
+  }
+}
+
+// A separate travel interval for every accepted step. Nothing advances on a timer
+// without an event. The view owns the clock so it can freeze all pieces together.
+export const duration = {
+  request: 1400, checked: 1000, paid: 2200, delivered: 2000, payout: 2400,
+  refused: 1700, funded: 2200, message: 1900, paused: 1800, cancelled: 1600, underpaid: 1800
+}
+export function piece(e, start) {
+  const kind = {request:'ask', checked:'check', paid:'coin', delivered:'page', payout:'usd',
+    funded:'coin', refused:'stop', message:'page', paused:'pause', cancelled:'cancel', underpaid:'ask'}[e.what]
+  return {e, kind, start, end: start + duration[e.what]}
+}
+export function advance(pieces, now, render, remove) {
+  for (const p of pieces) {
+    if (now >= p.end) {
+      remove(p)
+      pieces.delete(p)
+    } else render(p, (now-p.start)/(p.end-p.start))
+  }
+}
+
+// All event copy and IDs go through the same text-only DOM operation.
+export function write(element, value) {
+  element.textContent = String(value)
+  return element
+}
+
+export function transactions(e) {
+  return Object.entries(e).filter(([key,value]) =>
+    typeof value === 'string' && value && /^(?:(?:zec|zcash|bnb|pay(?:out|ment)?)_?)?(?:tx|transaction)_?(?:id|hash)$/i.test(key))
+}
