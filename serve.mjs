@@ -13,8 +13,8 @@ export const policy = "default-src 'self'; object-src 'none'; base-uri 'none'; f
 const sessions = new Map()
 const read = path => readFileSync(new URL(path, import.meta.url),'utf8')
 const html = read('index.html').replace('<!--objects-->', defs).replace('<!--label-->', labels[source.name])
-export const assets = new Map([['/', ['text/html', html]], ...['style.css','app.mjs','feed.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs'].map(path =>
-  ['/'+path, [path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
+export const assets = new Map([['/', ['text/html', html]], ...['icon.svg','style.css','app.mjs','feed.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs'].map(path =>
+  ['/'+path, [path.endsWith('svg') ? 'image/svg+xml' : path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
 
 export const server = createServer((req,res) => {
   if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) return res.writeHead(400).end()
