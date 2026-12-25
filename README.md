@@ -9,13 +9,19 @@ the page always names its source (sample data, live testnet or a recording). The
 
 ## Run locally
 
-Run `node serve.mjs` and open [the simulator](http://127.0.0.1:3000/). Set `PORT` to change the port. There is no install or build step.
+Run `node serve.mjs` and open [the simulator](http://127.0.0.1:3000/). Set `PORT` to change the port. There is nothing to install.
 
 Each connection gets its own sample run. Pausing or hiding the page freezes that replay. Reconnecting starts a fresh run. Only gaps between purchases are shortened. Within an invoice the source preserves the recorded intervals, including the time between instalments. Request and wallet steps precede the recorded decision. Delivery and payout come from separate records.
 
 The sample starts a new purchase every 10 seconds. Blocks arrive every 25 seconds. A full payment enters the first block at least 20 seconds after it was sent. The shop receives its payout on the third confirmation. `data/sim.py` records the replay times and supplies the network parameters for visitor purchases. Regenerate both sample files with `(cd data && python3 sim.py)`.
 
 The balance includes actual fees. The 24-hour limit reserves the maximum fee for each payment, as in `data/sim.py`. The sample adds 0.03006 ZEC to the person's opening balance to cover three 0.01 ZEC transfers and their fees. Visitor actions share the balance left after reserving the recorded purchases. Funding debits the person for the transfer and fee, credits the agent for the transfer and leaves its limit and usage unchanged.
+
+## Static version
+
+`node build.mjs` writes `dist/`: the same page with the sample day running inside it, so any static host can serve it. The build swaps two modules. `feed-sample.mjs` takes the place of `feed.mjs`, which talks to the server, and `day.mjs` holds the recorded day instead of reading it from disk. Everything else is the same file.
+
+`vercel.json` sets the build and the security headers. The Vercel project is for previews behind a login. A live testnet feed needs a running server and cannot use this version.
 
 ## Visitor payments
 

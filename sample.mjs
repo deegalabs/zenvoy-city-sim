@@ -1,10 +1,9 @@
-import {readFileSync} from 'node:fs'
 import {agents, shops} from './model.mjs'
+import * as day from './day.mjs'
 
-const read = name => readFileSync(new URL('./data/out/' + name, import.meta.url), 'utf8')
-export const rows = read('events.jsonl').trim().split('\n').map(line =>
+export const rows = day.events.trim().split('\n').map(line =>
   JSON.parse(line.replace(/"usd": (\d+)/, '"usd": "$1"')))
-const summary = JSON.parse(read('summary.json'))
+const summary = JSON.parse(day.summary)
 const units = v => Math.round(Number(v) * 1e8)
 // Leave room for one visitor transfer per agent alongside the scripted day.
 const offers = {funding:1000000, fundingFee:rows.find(e => e.what === 'paid').fee}
@@ -110,7 +109,9 @@ export function schedule(input, group) {
 
 export const sample = {
   name:'sample',
-  open(send, clock = {now:() => performance.now(), set:setTimeout, clear:clearTimeout}) {
+  open(send, clock = {
+    now:() => performance.now(), set:(fn,ms) => setTimeout(fn,ms), clear:id => clearTimeout(id)
+  }) {
     let available, run = 0, seq, queue, timer, last, elapsed, paused = false, visitor = 0
     function reset() {
       queue = schedule(rows)
