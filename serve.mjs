@@ -9,10 +9,11 @@ import {sample} from './sample.mjs'
 // A source supplies name and open(send) -> {close(), control(action, target)}.
 // Each stream begins with run metadata followed by uniquely sequenced steps.
 const source = sample
+export const policy = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 const sessions = new Map()
 const read = path => readFileSync(new URL(path, import.meta.url),'utf8')
 const html = read('index.html').replace('<!--objects-->', defs).replace('<!--label-->', labels[source.name])
-const assets = new Map([['/', ['text/html', html]], ...['style.css','app.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs'].map(path =>
+export const assets = new Map([['/', ['text/html', html]], ...['style.css','app.mjs','feed.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs'].map(path =>
   ['/'+path, [path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
 
 export const server = createServer((req,res) => {
@@ -21,7 +22,7 @@ export const server = createServer((req,res) => {
   try { url = new URL(req.url, 'http://127.0.0.1') }
   catch { return res.writeHead(400).end() }
   res.setHeader('Cache-Control','no-store')
-  res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+  res.setHeader('Content-Security-Policy', policy)
   if (req.method === 'GET' && url.pathname === '/events') {
     res.writeHead(200, {'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'})
     const id = randomUUID()

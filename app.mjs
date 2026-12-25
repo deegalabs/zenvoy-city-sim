@@ -1,6 +1,7 @@
 import {agents, names, items, labels, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, el, transactions} from './model.mjs'
 import {visitorActions} from './actions.mjs'
 import {city} from './city.mjs'
+import {connect} from './feed.mjs'
 
 const $ = selector => document.querySelector(selector)
 const paths = {
@@ -26,7 +27,7 @@ let state, session, paused=false, pending=[], stack=[], opener
 const map = city($('#city'), target => show({target}))
 const content = $('#content')
 const latest = $('#events')
-const feed = new EventSource('/events')
+const send = connect(message, lost)
 const running = () => Boolean(session) && !paused && !document.hidden
 
 function eventRow(parent,e,interactive=true,status) {
@@ -258,8 +259,7 @@ function controls() {
   $('#fund').disabled = $('#buy').disabled = !running() || !actions.available()
   map.play(running())
 }
-feed.onmessage = ({data}) => {
-  const e = JSON.parse(data)
+function message(e) {
   if (e.source && e.session !== session) {
     const reconnect = Boolean(state)
     session = e.session
@@ -272,7 +272,7 @@ feed.onmessage = ({data}) => {
   } else if (running()) receive(e)
   else pending.push(e)
 }
-feed.onerror = () => {
+function lost() {
   session = undefined
   controls()
   actions.reset()
@@ -284,11 +284,7 @@ function command(action,target='') {
   const id = session
   commands = commands.then(async () => {
     if (!id || id !== session) return
-    const res = await fetch('/control?'+new URLSearchParams({action,target}),{
-      method:'POST', headers:{'X-Session':id}
-    })
-    if (res.status===422) return notice('Not enough sample ZEC left for that payment.')
-    if (!res.ok) throw Error()
+    if (!await send(id,action,target)) return notice('Not enough sample ZEC left for that payment.')
     if (action==='fund') notice('Balance increased. Limit unchanged.')
   }).catch(() => notice('Could not apply that action.'))
 }

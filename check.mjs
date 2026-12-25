@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
-import {server} from './serve.mjs'
+import {server, policy} from './serve.mjs'
+import {files} from './build.mjs'
+import {connect} from './feed-sample.mjs'
 import {rows, sample, wallets, schedule, visitorEvents} from './sample.mjs'
 import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops, names, activityRows} from './model.mjs'
 import {visitorActions} from './actions.mjs'
@@ -633,7 +635,7 @@ check('markup', fault => {
   if (fault) target.innerHTML = message
   else write(target,message)
   assert.equal(target.textContent,input)
-  for (const file of ['app.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs']) {
+  for (const file of ['app.mjs','feed.mjs','feed-sample.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs']) {
     assert.doesNotMatch(read(file),/innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
   }
   assert.deepEqual(transactions({invoice:'a',txid:input,bnb_tx_hash:'b'}),[['txid',input],['bnb_tx_hash','b']])
@@ -693,6 +695,34 @@ check('source', fault => {
     assert.equal(control('buy&target=translator'),204)
     assert.equal(JSON.parse(stream.chunks.at(-1).slice(6)).what,'paid')
   } finally { stream.emit('close') }
+})
+
+// The static build runs the same sample without a server.
+const inPage = []
+const send = connect(e => inPage.push(e))
+await null
+const sent = await send('page','fund','news-agent')
+const funded = inPage.at(-1)
+let left = true
+for (let i=0; left && i<1000; i++) left = await send('page','buy','newspaper')
+await send('page','pause')
+check('static', fault => {
+  const output = new Map(files)
+  if (fault) output.set('sample.mjs',"import 'node:fs'")
+  assert.equal(output.get('index.html'),request('/').body)
+  assert.ok(output.get('index.html').includes(labels.sample))
+  for (const [path,body] of output) {
+    if (!path.endsWith('.mjs')) continue
+    assert.doesNotMatch(body,/node:|EventSource|fetch\(/,path)
+    for (const [,name] of body.matchAll(/from '\.\/([^']+)'/g)) assert.ok(output.has(name),name)
+  }
+  const {headers} = JSON.parse(read('vercel.json')).headers[0]
+  assert.equal(headers.find(h => h.key==='Content-Security-Policy').value,policy)
+  assert.equal(inPage[0].source,'sample')
+  assert.equal(inPage[0].session,'page')
+  assert.equal(sent,true)
+  assert.equal(funded.what,'funded')
+  assert.equal(left,false)
 })
 
 check('cleanup', fault => {
