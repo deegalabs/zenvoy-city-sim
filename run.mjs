@@ -1,3 +1,6 @@
+import {closeSync, openSync, realpathSync} from 'node:fs'
+import {basename, dirname, join} from 'node:path'
+import {mayContinue} from './stop-file.mjs'
 import {agents} from './model.mjs'
 import {timer} from './feed-file.mjs'
 import {feedWriter} from './feed-writer.mjs'
@@ -5,15 +8,27 @@ import {client, ready, socketTransport} from './daemon.mjs'
 import {settings} from './settings.mjs'
 import {agent} from './agent.mjs'
 
+const drainMs = 240000
+const stopSignals = ['SIGINT','SIGTERM','SIGHUP']
+
+function lockRun(feed,run,stopFile) {
+  const dir = realpathSync.native(dirname(feed))
+  const lock = join(dir,'run'+run+'.lock')
+  const stop = join(realpathSync.native(dirname(stopFile)),basename(stopFile))
+  if (stop===lock || stop===join(dir,basename(feed))) throw Error('Use a separate stopFile')
+  try { closeSync(openSync(lock,'wx',0o600)) }
+  catch { throw Error('Cannot lock run '+run+'. Use a new run number.') }
+}
+
 export async function runAgents(file, {clock=timer, transport=socketTransport, signals=process, print=console.log} = {}) {
-  const {run,wallets,feed,agents:plans,limits,maxFeeZats,pauseSeconds,retryWindowSeconds} = settings(file)
-  const counts = {purchases:0, refusals:0, unknown:0, unresolved:0, unpaid:0, unmapped:0, zats:0, counted:0}
+  const {run,wallets,feed,stopFile,agents:plans,limits,maxFeeZats,pauseSeconds,retryWindowSeconds} = settings(file)
+  const counts = {purchases:0, refusals:0, mismatched:0, unknown:0, unresolved:0, unpaid:0, unmapped:0, zats:0, counted:0}
   const orders = new AbortController()
   const controller = new AbortController()
   const daemon = client(clock,transport,controller.signal)
-  const payments = new Set()
   let writer, start, deadline, pulse, drain, failure
-  let inFlight = 0, nextReport = 60000
+  let inFlight = 0, nextReport = 60000, interrupted = false
+  const cost = max => max + maxFeeZats
 
   function report() {
     print(Object.entries(counts).map(([key,n])=>key+'='+n).join(' '))
@@ -23,10 +38,15 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     if (orders.signal.aborted) return
     orders.abort()
     if (!writer) controller.abort()
-    else drain = clock.set(()=>controller.abort(),60000)
+    else drain = clock.set(()=>controller.abort(),drainMs)
   }
-  const interrupt = ()=>stop()
+  function interrupt() {
+    if (interrupted) controller.abort()
+    interrupted = true
+    stop()
+  }
   function heartbeat() {
+    if (!mayContinue(stopFile)) stop()
     try { writer.append({what:'heartbeat'}) }
     catch (error) { return stop(error.message) }
     if (clock.now()-start >= nextReport) {
@@ -36,25 +56,21 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     pulse = clock.set(heartbeat,20000)
   }
   const session = {
-    counts, print, stop, number:run, retryWindowSeconds,
+    counts, print, stop, payments:new Set(), number:run, retryWindowSeconds,
     pause:()=>daemon.pause(pauseSeconds*1000,orders.signal),
     write(event) {
       try {
-        if (event.what === 'paid') {
-          if (payments.has(event.txid)) throw Error('Payment already counted')
-          payments.add(event.txid)
-        }
         writer.append({...event,t:Math.floor((clock.now()-start)/1000)})
       } catch (error) {
         stop(error.message)
         throw error
       }
     },
-    count(max) { counts.counted += max + maxFeeZats },
+    count(max) { counts.counted += cost(max) },
     reserve(max) {
       if (orders.signal.aborted) return
-      const cost = max + maxFeeZats
-      if (clock.now()-start >= limits.minutes*60000 || cost > limits.zats-counts.counted) return stop()
+      if (!mayContinue(stopFile)) return stop()
+      if (clock.now()-start >= limits.minutes*60000 || cost(max) > limits.zats-counts.counted) return stop()
       this.count(max)
       inFlight++
       if (++counts.purchases === limits.purchases) stop()
@@ -73,15 +89,16 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     }
   }
 
-  signals.on('SIGINT',interrupt)
-  signals.on('SIGTERM',interrupt)
+  for (const signal of stopSignals) signals.on(signal,interrupt)
   try {
+    if (!mayContinue(stopFile)) throw Error('Check stopFile and its directory')
     try { await Promise.all(agents.map(name=>ready(plans[name].socket,daemon.call))) }
     catch (error) { if (!orders.signal.aborted) throw error }
     if (orders.signal.aborted) return
+    lockRun(feed,run,stopFile)
     writer = feedWriter(feed,{run,wallets})
     start = clock.now()
-    deadline = clock.set(interrupt,limits.minutes*60000)
+    deadline = clock.set(stop,limits.minutes*60000)
     pulse = clock.set(heartbeat,20000)
     await Promise.all(agents.map(async name=>{
       try { await agent(name,plans[name],session,daemon) }
@@ -92,16 +109,17 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
   } finally {
     controller.abort()
     for (const id of [deadline,pulse,drain]) if (id !== undefined) clock.clear(id)
-    signals.off('SIGINT',interrupt)
-    signals.off('SIGTERM',interrupt)
+    for (const signal of stopSignals) signals.off(signal,interrupt)
     writer?.close()
     report()
   }
 }
 
 if (import.meta.main) {
-  try { await runAgents(process.argv[2]) }
-  catch (error) {
+  try {
+    const counts = await runAgents(process.argv[2])
+    if (counts?.unknown || counts?.unresolved) process.exitCode = 1
+  } catch (error) {
     console.error(error.message)
     process.exitCode = 1
   }

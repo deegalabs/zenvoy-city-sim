@@ -30,12 +30,14 @@ export function dollars(n) {
   return '$' + s.slice(0,-18) + '.' + s.slice(-18).replace(/0{1,15}$/, '')
 }
 
-export function newRun({run, source, wallets, offers, controls = []}) {
+export const blockEvent = e => e.what === 'block' || e.what === 'confirmation'
+
+export function newRun({run, source, wallets, offers, controls = [], hasBlocks = source === 'sample'}) {
   const label = labelFor(source)
   const buyers = Object.fromEntries(wallets.map(w => [w.name, {...w, used: 0, ledger: []}]))
   const stores = Object.fromEntries(shops.map(k => [k, {sales: 0, zec: 0, usd: 0n}]))
   return {run, source, label, controls, offers, buyers, stores, events: [], payments: new Map(), seen: new Set(),
-    waiting: new Map(), block: null,
+    waiting: new Map(), block: null, hasBlocks,
     sales: 0, zec: 0, usd: 0n, refusals: 0, time: 0}
 }
 
@@ -78,12 +80,21 @@ export function apply(state, e) {
   state.payments.set(key, steps)
   steps.push(e)
   steps.sort((a,b) => a.seq - b.seq)
-  const last = steps.findLast(s => ['paid','underpaid','confirmation','payout'].includes(s.what))
+  if (!state.hasBlocks && blockEvent(e)) {
+    state.hasBlocks = true
+    // A live stream can start reporting blocks after the first deliveries.
+    for (const [id,history] of state.payments) updateWaiting(state,id,history)
+  } else updateWaiting(state,key,steps)
+  return true
+}
+
+function updateWaiting(state,key,steps) {
+  const last = steps.findLast(s => ['paid','underpaid','confirmation','payout'].includes(s.what) ||
+    (!state.hasBlocks && s.what === 'delivered'))
   if (last?.what === 'paid' || last?.what === 'confirmation') {
     const paid = steps.findLast(s => s.what === 'paid')
     if (paid) state.waiting.set(key, {paid, status:confirmationText(last)})
   } else state.waiting.delete(key)
-  return true
 }
 
 export const paymentKey = e => e.what === 'block' ? 'block-' + e.block : e.invoice ?? e.group ?? e.seq
