@@ -919,7 +919,7 @@ function agentCheck(name,test) {
     const plans = Object.fromEntries(agents.map(who=>[who,{socket:dir+'/'+who,purchases:[]}]))
     const limits = {zats:100,purchases:10,minutes:3}
     const config = {network:'testnet',run:7,wallets:header.wallets,feed,agents:plans,limits,
-      maxFeeZats:2,pauseSeconds:1,retryWindowSeconds:100}
+      maxFeeZats:2,pauseSeconds:1,retryWindowSeconds:80}
     function add(i,change={}) {
       const plan = plans[agents[i]]
       plan.purchases.push({site:shops[i],item:'article',maxZats:10,
@@ -1080,7 +1080,8 @@ await agentCheck('answer-timeout',async ({start,until,calls,limits},fault)=>{
 })
 
 await agentCheck('retry-window',async ({config,start,until,calls,lines},fault)=>{
-  config.retryWindowSeconds = fault ? 20 : 6
+  // Counted from the first request, not from its reply at 5 seconds.
+  config.retryWindowSeconds = fault ? 20 : 9
   let first
   const done = start((send,n)=>{
     if (n===1) first = send
@@ -1130,12 +1131,13 @@ await agentCheck('pending-outcome',async ({start,add,until,calls},fault)=>{
   assert.deepEqual(calls.slice(0,3).map(purchaseUrl),calls.slice(3).map(purchaseUrl))
 })
 
-await agentCheck('changed-txid',async ({start,clock,steps,limits},fault)=>{
+await agentCheck('changed-txid',async ({start,clock,steps,limits,lines},fault)=>{
   limits.purchases = 1
   const done = start((send,n)=>send(n===1?pending:success(7,fault?txid:'cd'.repeat(32))))
   await flush()
   clock.until(1000)
   await assert.rejects(done,/transaction id/)
+  assert.match(lines.at(-1),/counted=24$/)
   assert.ok(!steps().some(e=>e.what==='paid'))
 })
 
@@ -1254,9 +1256,9 @@ await agentCheck('testnet-only',async ({config,limits,start,feed,calls,statuses}
     }
     config[key] = value
   }
-  config.retryWindowSeconds = 101
+  config.retryWindowSeconds = 81
   await assert.rejects(start(),/retryWindowSeconds/)
-  config.retryWindowSeconds = 100
+  config.retryWindowSeconds = 80
   config.network = 'mainnet'
   await assert.rejects(start(),/testnet/)
   config.network = 'testnet'

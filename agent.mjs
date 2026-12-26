@@ -24,11 +24,13 @@ export async function agent(who, {socket,purchases}, run, daemon) {
     const target = url + (url.includes('?') ? '&' : '?') + 'zenvoy_order=' + run.number + '-' + group
     const line = JSON.stringify({method:'pay_and_fetch',params:{url:target,method:'GET'}})+'\n'
     run.write({what:'request',...purchase})
-    const {payment,reason,hold,unmapped} = await follow(daemon,socket,line,expectRefusal,run)
+    const {payment,reason,hold,extra,unmapped} = await follow(daemon,socket,line,expectRefusal,run)
 
     if (payment === null && !expectRefusal) run.counts.unpaid++
     if (hold) {
       run.counts[hold]++
+      // Another transaction may be another payment, so count its cost too.
+      if (extra) run.count(maxZats)
       run.settle(maxZats)
       return
     }
@@ -60,7 +62,7 @@ function outcome(reply,pending,expectRefusal,run) {
   const txid = error ? error.txid : payment?.txid
   if (pending && txid && txid !== pending) {
     run.stop('Changed transaction id')
-    return unresolved
+    return {...unresolved,extra:true}
   }
   if (txid !== undefined && !validTxid(txid)) return unknown
   if (txid && expectRefusal) run.stop('Expected a refusal but the daemon paid')
@@ -86,14 +88,14 @@ function outcome(reply,pending,expectRefusal,run) {
 }
 
 async function follow(daemon,socket,line,expectRefusal,run) {
-  let pending, expires, delay = 1000
+  let pending, delay = 1000
+  // The payment is never earlier than the first request, so its lifetime cannot end before this window.
+  const expires = daemon.now() + run.retryWindowSeconds*1000
   while (!daemon.signal.aborted) {
     const reply = await daemon.call(socket,line)
-    const received = daemon.now()
     const result = outcome(reply,pending,expectRefusal,run)
     if (!result.retry) return result
     pending = result.retry
-    expires ??= received + run.retryWindowSeconds*1000
     const remaining = expires - daemon.now()
     if (remaining <= 0) return unresolved
     await daemon.pause(Math.min(delay,remaining))

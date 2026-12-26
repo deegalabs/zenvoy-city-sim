@@ -31,7 +31,7 @@ export function settings(file) {
       !validHeader({run,wallets}) || !path(feed)) throw Error('Invalid feed settings')
   if (!positive(maxFeeZats)) throw Error('Set maxFeeZats to the daemon fee ceiling in positive integer zats')
   if (!positive(pauseSeconds) || pauseSeconds*1000 > 2147483647) throw Error('Set pauseSeconds within timer range')
-  if (!positive(retryWindowSeconds) || retryWindowSeconds > 100) throw Error('Set retryWindowSeconds from 1 to 100')
+  if (!positive(retryWindowSeconds) || retryWindowSeconds > 80) throw Error('Set retryWindowSeconds from 1 to 80')
   if (!fields(limits,['zats','purchases','minutes']) || !positive(limits.zats) ||
       !positive(limits.purchases) || !positive(limits.minutes) || limits.minutes*60000 > 2147483647) {
     throw Error('Set positive integer limits for zats, purchases and minutes within timer range')

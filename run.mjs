@@ -50,11 +50,12 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
         throw error
       }
     },
+    count(max) { counts.counted += max + maxFeeZats },
     reserve(max) {
       if (orders.signal.aborted) return
       const cost = max + maxFeeZats
       if (clock.now()-start >= limits.minutes*60000 || cost > limits.zats-counts.counted) return stop()
-      counts.counted += cost
+      this.count(max)
       inFlight++
       if (++counts.purchases === limits.purchases) stop()
       return counts.purchases
