@@ -144,13 +144,17 @@ The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or 
 
 ### Stop the run from this machine
 
-The optional **Stop the run** button is for this machine only. Start the live reader with the runner's feed and the absolute stop file path it prints.
+To enable **Stop the run**, start the live reader with the runner's feed. Set `STOP_FILE` to the same path as `stopFile` in the runner's settings. Both programs print the absolute path at startup. A new run needs a stop file that does not exist yet.
 
 ```sh
 SOURCE=live FEED_FILE=/home/alex/feeds/run1.jsonl STOP_FILE=/home/alex/feeds/STOP node serve.mjs
 ```
 
-Confirming creates the stop file. Only you remove it. Pressing Ctrl+C once in the runner's terminal requests the same stop without creating a file. In both cases the runner stops placing new orders and follows payments already sent.
+Open `http://127.0.0.1:3000/` to use the button. The page at `localhost` is read-only for live runs. **Any program or account on this computer that can reach the port can also stop the run.** If you restart the reader, reload the page.
+
+Confirming asks the reader to create the stop file. Removing it before the runner checks again (up to 20 seconds) cancels the stop. Wait for `Stopping on stopFile` in the runner's terminal. You can also create the file by hand or press Ctrl+C once in that terminal to stop without a file.
+
+The runner stops placing new orders and follows payments already sent. An order already handed to a payment service may still be paid.
 
 ## Prepare a testnet lab
 
@@ -161,7 +165,7 @@ Use an empty directory outside this checkout. The helper writes files and prints
 This lab runs on Linux only and needs port 443 free on 127.0.0.11, 127.0.0.12 and 127.0.0.13. In the zenvoy402 repository, run `cargo build --release -p zenvoyd -p zenvoy-demo-merchant` and put both binaries on `PATH`. Run the lab commands from this repository's root.
 
 1. Run `node lab.mjs create /home/alex/lab`. Follow the wallet, address and certificate steps. Add the three lines to `/etc/hosts`.
-2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments can leave 3 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
+2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments do not give 4 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
 3. Run `node lab.mjs settings /home/alex/lab 1 500000 300000 600000`. Replace the example run number and balances. Enter the spendable balances shown by `status` in zats, in the order news, data, support.
 
 Before repeating `cert`, delete `ca.pem`, `cert.pem` and `key.pem` in that shop's directory. Otherwise the command replaces the first two files and then fails on the existing key, leaving mismatched files.

@@ -1,13 +1,12 @@
 import {createServer} from 'node:http'
 import {randomBytes, randomUUID, timingSafeEqual} from 'node:crypto'
-import {readFileSync, realpathSync, statSync} from 'node:fs'
-import {basename, dirname, isAbsolute, join, resolve} from 'node:path'
+import {readFileSync} from 'node:fs'
 import {defs} from './design/source/city.mjs'
 import {labelFor} from './model.mjs'
 import {sample} from './sample.mjs'
 import {live} from './live.mjs'
 import {recording} from './recording.mjs'
-import {requestStop} from './stop-file.mjs'
+import {stopWriter} from './stop-file.mjs'
 
 // A source supplies name and open(send) -> {close(), control(action, target)}.
 // Each stream begins with run metadata followed by uniquely sequenced steps.
@@ -18,28 +17,17 @@ export function selectSource({SOURCE = 'sample', FEED_FILE}) {
   return sources[SOURCE](FEED_FILE)
 }
 
-function stopToken(path,feed) {
-  if (!isAbsolute(path)) throw Error('STOP_FILE must be an absolute path')
-  const conflict = Error('STOP_FILE must be separate from FEED_FILE')
-  if (resolve(path) === resolve(feed)) throw conflict
-  let dir
-  try {
-    dir = realpathSync.native(dirname(path))
-    if (!statSync(dir).isDirectory()) throw Error()
-  } catch { throw Error('STOP_FILE needs an existing directory') }
-  // Resolve directory aliases without following the final stop-file entry.
-  if (join(dir,basename(path)) === realpathSync.native(feed)) throw conflict
-  return Buffer.from(randomBytes(32).toString('hex'))
-}
-
 // build.mjs imports the sample assets independently of the server environment.
 const env = import.meta.main ? process.env : {}
 const stopFile = env.STOP_FILE
-let source, token
+let source, token, writer
 try {
   if (stopFile !== undefined && env.SOURCE !== 'live') throw Error('STOP_FILE requires SOURCE=live')
   source = selectSource(env)
-  if (stopFile !== undefined) token = stopToken(stopFile,env.FEED_FILE)
+  if (stopFile !== undefined) {
+    writer = stopWriter(stopFile,env.FEED_FILE)
+    token = Buffer.from(randomBytes(32).toString('hex'))
+  }
 } catch (error) {
   console.error(error.message)
   process.exit(1)
@@ -59,28 +47,35 @@ function single(req,name) {
 }
 function localHost(req) {
   const host = single(req,'host'), port = req.socket.localPort
-  if (host === '127.0.0.1:'+port || host === 'localhost:'+port) return host
+  for (const name of ['127.0.0.1','localhost']) {
+    if (host === name+':'+port || (port === 80 && host === name)) return host
+  }
 }
-function stopStatus(req) {
+function stopStatus(req,host) {
   if (req.method !== 'POST') return 405
-  const host = localHost(req), {headers} = req
-  if (!host || single(req,'origin') !== 'http://'+host) return 403
+  const {headers} = req
+  const origin = single(req,'origin')
+  if (origin !== 'http://'+host && origin !== new URL('http://'+host).origin) return 403
   if (headers['transfer-encoding'] !== undefined || (headers['content-length'] ?? '0') !== '0') return 403
   const supplied = Buffer.from(single(req,'x-stop-token') ?? '')
   if (supplied.length !== token.length || !timingSafeEqual(supplied,token)) return 403
-  try { requestStop(stopFile); return 204 }
+  try { writer.request(); return 204 }
   catch { return 500 }
 }
 
-// Handle a missing Host here so /stop can return the same empty 403.
-export const server = createServer({requireHostHeader:!token},(req,res) => {
+// Handle a missing Host here so every invalid Host gets the same empty 403.
+export const server = createServer({requireHostHeader:false},(req,res) => {
+  const host = localHost(req)
+  if (!host) return res.writeHead(403).end()
   if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) return res.writeHead(400).end()
   let url
   try { url = new URL(req.url, 'http://127.0.0.1') }
   catch { return res.writeHead(400).end() }
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Security-Policy', policy)
-  if (token && req.url === '/stop') return res.writeHead(stopStatus(req)).end()
+  const enabled = token && host.startsWith('127.0.0.1')
+  if (!enabled && url.pathname === '/stop-button.mjs') return res.writeHead(404).end()
+  if (token && req.url === '/stop') return res.writeHead(enabled ? stopStatus(req,host) : 403).end()
   if (req.method === 'GET' && url.pathname === '/events') {
     res.writeHead(200, {'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'})
     const id = randomUUID()
@@ -101,7 +96,7 @@ export const server = createServer({requireHostHeader:!token},(req,res) => {
     } catch (error) { res.writeHead(error instanceof RangeError ? 422 : 400).end() }
   } else if (req.method === 'GET' && assets.has(url.pathname)) {
     let [type, body] = assets.get(url.pathname)
-    if (token && req.url === '/' && localHost(req)) {
+    if (enabled && req.url === '/') {
       body = body.replace('<!--local-controls-->',
         `<button id="stop-run" data-stop-token="${token}">Stop the run</button>
     <script type="module" src="stop-button.mjs"></script>`)
@@ -109,7 +104,10 @@ export const server = createServer({requireHostHeader:!token},(req,res) => {
     res.writeHead(200, {'Content-Type':type+'; charset=utf-8'}).end(body)
   } else res.writeHead(404).end()
 })
+if (writer) server.on('close',writer.close)
 // Keep the HTTP byte limit, but don't silently discard late duplicate headers.
-if (token) server.maxHeadersCount = 0
-if (import.meta.main) server.listen(Number(env.PORT ?? 3000),'127.0.0.1', () =>
-  console.log('City simulator at http://127.0.0.1:' + server.address().port))
+server.maxHeadersCount = 0
+if (import.meta.main) server.listen(Number(env.PORT ?? 3000),'127.0.0.1', () => {
+  console.log('City simulator at http://127.0.0.1:' + server.address().port)
+  if (writer) console.log('Stop file '+stopFile)
+})

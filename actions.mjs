@@ -24,6 +24,7 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
   }
   function close(scroll = previousScroll) {
     map.highlight()
+    dialog.onkeydown = null
     if (dialog.open) dialog.close()
     if (opener) {
       opener.focus({preventScroll:true})
@@ -171,7 +172,18 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
       opener = button
       previousScroll = window.scrollY
       const answer = review(title,[],button.textContent,explanation,undefined,cancelText)
+      const keep = dialog.querySelector('.cancel')
+      const proceed = dialog.querySelector('.primary')
+      keep.autofocus = true
+      // With two choices, Tab and Shift+Tab both move to the other one.
+      dialog.onkeydown = event => {
+        if (event.key !== 'Tab') return
+        event.preventDefault()
+        const next = document.activeElement === keep ? proceed : keep
+        next.focus()
+      }
       dialog.showModal()
+      keep.focus()
       const result = await answer
       if (opener !== button) return false
       close()
