@@ -1,5 +1,6 @@
 import {readFileSync, realpathSync} from 'node:fs'
 import {isAbsolute} from 'node:path'
+import {newStopPath} from './stop-file.mjs'
 import {isIP} from 'node:net'
 import {isRefusal} from './agent.mjs'
 import {agents, items, shops} from './model.mjs'
@@ -31,9 +32,8 @@ export function settings(file) {
   const {run,wallets,feed,stopFile,limits,agents:plans,maxFeeZats,pauseSeconds,retryWindowSeconds} = data
   if (!fields(data,['network','run','wallets','feed','stopFile','limits','agents','maxFeeZats','pauseSeconds','retryWindowSeconds']) ||
       !validHeader({run,wallets})) throw Error('Invalid feed settings')
-  for (const [key,value] of Object.entries({feed,stopFile})) {
-    if (!path(value) || !isAbsolute(value) || value.endsWith('/')) throw Error(key+' must be an absolute file path')
-  }
+  if (!path(feed) || !isAbsolute(feed) || feed.endsWith('/')) throw Error('feed must be an absolute file path')
+  newStopPath(stopFile)
   if (!positive(maxFeeZats)) throw Error('Set maxFeeZats to the daemon fee ceiling in positive integer zats')
   if (!positive(pauseSeconds) || pauseSeconds*1000 > 2147483647) throw Error('Set pauseSeconds within timer range')
   if (!positive(retryWindowSeconds) || retryWindowSeconds > 80) throw Error('Set retryWindowSeconds from 1 to 80')

@@ -47,6 +47,7 @@
   <h1><svg viewBox="0 0 48 48"><use href="#mark"/></svg>Zenvoy <span>City simulator</span></h1>
   <div class="source"><span id="label"><!--label--></span><strong id="connection" role="status">Connecting…</strong></div>
   <div class="actions">
+    <!--local-controls-->
     <button id="toggle" hidden disabled><i></i><span>Pause</span></button>
     <button id="fund" hidden disabled><svg class="icon" viewBox="0 0 24 24"><use href="#plus"/></svg>Fund an agent</button>
     <button id="buy" class="primary" hidden disabled><svg class="icon" viewBox="0 0 24 24"><use href="#bag"/></svg>Buy</button>
@@ -92,6 +93,9 @@
   </aside>
 </main>
 <dialog aria-labelledby="title"></dialog>
-<output id="notice" hidden></output>
+<div class="notice">
+  <div role="status"><span id="notice" hidden></span></div>
+  <button id="hide-notice" hidden>Dismiss</button>
+</div>
 </body>
 </html>

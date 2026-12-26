@@ -254,7 +254,8 @@ function controls() {
 function message(e) {
   if (!e.what || 'source' in e) {
     const next = newRun(e)
-    const reconnect = state && e.session !== session
+    const changed = state?.run !== next.run
+    const reconnect = state && e.session !== session && (next.source !== 'live' || changed)
     session = e.session
     pending = []
     actions.reset()
@@ -265,6 +266,7 @@ function message(e) {
     if (latest.contains(document.activeElement)) $('#history').focus({preventScroll:true})
     latest.replaceChildren()
     state = next
+    if (changed) actions.onNewRun?.()
     if (!offers('pause')) paused = false
     write($('#connection'),'')
     write($('#label'),state.label)
@@ -307,14 +309,27 @@ function playback() {
 }
 $('#toggle').onclick = () => { paused = !paused; playback() }
 document.addEventListener('visibilitychange',playback)
-let noticeTimer
-function notice(text) {
+let noticeTimer, noticeOpener
+export function notice(text,returnFocus) {
   clearTimeout(noticeTimer)
+  const dismiss = $('#hide-notice')
+  if (!returnFocus && document.activeElement === dismiss) {
+    if (noticeOpener.disabled) $($('#latest').hidden ? '#return' : '#history').focus()
+    else noticeOpener.focus()
+  }
+  noticeOpener = returnFocus
+  dismiss.hidden = !returnFocus
+  if (!text) return $('#notice').hidden = true
   write($('#notice'),text).hidden = false
-  noticeTimer = setTimeout(() => $('#notice').hidden = true,4000)
+  if (!returnFocus) {
+    noticeTimer = setTimeout(() => notice(),4000)
+    return
+  }
+  dismiss.onclick = () => notice()
+  return dismiss
 }
 
-const actions = visitorActions({
+export const actions = visitorActions({
   dialog:$('dialog'), current:()=>state, map, command, notice,
   setBlocked(blocked) {
     for (const button of [$('#buy'),$('#fund')]) button.ariaDisabled = blocked ? 'true' : null

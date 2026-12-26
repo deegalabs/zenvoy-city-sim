@@ -14,6 +14,7 @@ import {recording} from './recording.mjs'
 import {validEvent} from './events.mjs'
 import {feedWriter} from './feed-writer.mjs'
 import {runAgents} from './run.mjs'
+import {mayContinue} from './stop-file.mjs'
 import {files} from './build.mjs'
 import {connect} from './feed-sample.mjs'
 import {rows, sample, wallets, schedule, visitorEvents} from './sample.mjs'
@@ -669,15 +670,34 @@ check('markup', fault => {
   assert.equal(events.flatMap(transactions).length,0)
 })
 
-function request(url,headers={}) {
+const host = '127.0.0.1:3141', local = 'localhost:3141'
+function request(url,headers={},method=headers['x-session']?'POST':'GET',target=server,localPort=3141) {
   const res = Object.assign(new EventEmitter(),{
-    chunks:[], setHeader(){},
+    chunks:[], headers:{}, setHeader(key,value){this.headers[key]=value},
     writeHead(status,fields){this.status=status;this.fields=fields;return this},
     write(data){this.chunks.push(data)}, end(body){this.body=body}
   })
-  server.emit('request',{url,method:headers['x-session']?'POST':'GET',headers},res)
+  const headersDistinct = {}
+  headers = {host,...headers}
+  for (const [key,value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    const values = headersDistinct[key] = [].concat(value)
+    headers[key] = key==='host' ? values[0] : values.join(', ')
+  }
+  target.emit('request',{url,method,headers,headersDistinct,socket:{localPort}},res)
   return res
 }
+check('reader-host',fault=>{
+  for (const value of ['other:3141',undefined,[host,host],'localhost','127.0.0.1','LOCALHOST:3141','127.0.0.1:3142']) {
+    for (const url of ['/events','/','/style.css','/control','/missing']) {
+      const res = request(url,{host:fault?host:value},url==='/control'?'POST':'GET')
+      res.emit('close')
+      assert.equal(res.status,403)
+    }
+  }
+  assert.equal(request('/',{host:local}).status,200)
+})
+
 check('target', fault => {
   for (const target of ['//','//[','//example.org/events']) {
     assert.equal(request(fault ? '/' : target).status,400)
@@ -736,6 +756,216 @@ function fileCheck(name,test) {
       test(fault,path,virtualClock())
     } finally { rmSync(dir,{recursive:true}) }
   })
+}
+
+// Capture the real CLI's listen arguments without binding a socket.
+function readerCLI(path,SOURCE,STOP_FILE,status) {
+  const preload = `import {Server} from 'node:http'
+    Server.prototype.listen = function(port,host,ready) {
+      console.log(JSON.stringify([host,port,this.maxHeadersCount,this.requireHostHeader]))
+      this.address = ()=>({port})
+      ready()
+    }`
+  const fd = openSync(path+'.log','w')
+  try {
+    const env = {SOURCE,FEED_FILE:path,STOP_FILE,PORT:'3141'}
+    const result = spawnSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(preload),'serve.mjs'],
+      {env,stdio:['ignore',fd,fd],timeout:5000})
+    assert.ifError(result.error)
+    assert.equal(result.status,status)
+    return readFileSync(path+'.log','utf8')
+  } finally { closeSync(fd) }
+}
+
+fileCheck('reader-listen',(fault,path)=>{
+  for (const stop of [resolve(path+'.stop'),undefined]) {
+    const [options,...lines] = readerCLI(path,'live',stop,0).trimEnd().split('\n')
+    assert.deepEqual(JSON.parse(options),[fault?'0.0.0.0':'127.0.0.1',3141,0,false])
+    if (stop) assert.ok(lines.includes('Stop file '+stop))
+  }
+})
+
+fileCheck('stop-config',(fault,path)=>{
+  const stop = resolve(path+'.stop')
+  symlinkSync('.',path+'.alias')
+  symlinkSync('missing',stop+'.link')
+  writeFileSync(stop,'keep')
+  const taken = /new run needs a stop file that does not exist yet/i
+  for (const [SOURCE,STOP_FILE,reason] of [
+    ['sample',stop,/live/],['recording',stop,/live/],[undefined,stop,/live/],
+    ['live','',/absolute/],['live',path+'.stop',/absolute/],
+    ['live',stop,taken],['live',stop+'.link',taken],['live',resolve(path+'.alias'),taken],
+    ['live',stop+'.new/',/absolute/],['live',stop+'/missing/STOP',/directory/],['live',resolve(path)+'/STOP',/directory/],
+    ['live',resolve(path)+'/../run',/FEED_FILE/],['live',resolve(path+'.alias/run'),/FEED_FILE/]
+  ]) {
+    const output = readerCLI(path,SOURCE,fault?undefined:STOP_FILE,1)
+    assert.match(output,/^[^\n]*STOP_FILE[^\n]*\n$/)
+    assert.match(output,reason)
+  }
+})
+
+const tokenOf = html => html?.match(/data-stop-token="([a-f0-9]{64})"/)?.[1]
+// Supply just the CLI environment to a copy, without listening.
+async function reader(dir,env,mutation) {
+  const changes = [['new URL(path, import.meta.url)',"new URL('../'+path, import.meta.url)"]]
+  if (mutation) {
+    if (mutation[0]==='stop-file.mjs') {
+      await mutate(dir,...mutation)
+      changes.push(["'../stop-file.mjs'","'./stop-file.mjs'"])
+    } else changes.push(mutation)
+  }
+  const {server} = await mutate(dir,'serve.mjs','import.meta.main ? process.env : {}',JSON.stringify(env),...changes)
+  return server
+}
+function stopCheck(name,test,mutation) {
+  return checkAsync('button-'+name,async fault=>{
+    const dir = mkdtempSync('./.button-'), feed = dir+'/feed', path = resolve(dir+'/orders/STOP')
+    mkdirSync(dir+'/orders')
+    writeFileSync(feed,line(header)+line(block(1)))
+    const servers = []
+    async function start(SOURCE='live',enabled=true) {
+      const env = {SOURCE,FEED_FILE:feed,STOP_FILE:enabled ? path : undefined}
+      const server = await reader(dir,env,fault && mutation)
+      servers.push(server)
+      return (url,headers={host},method='GET',port)=>request(url,headers,method,server,port)
+    }
+    try {
+      const get = await start()
+      const page = get('/')
+      const token = tokenOf(page.body)
+      assert.ok(token)
+      const post = (change={},method='POST')=>get('/stop',{host,origin:'http://'+host,'x-stop-token':token,...change},method)
+      await test({get,post,page,token,path,start,dir},fault)
+    } finally {
+      for (const server of servers) server.emit('close')
+      rmSync(dir,{recursive:true})
+    }
+  })
+}
+
+await stopCheck('off',async ({start,get,token},fault)=>{
+  function checkPublic(body) {
+    assert.doesNotMatch(body,/Stop the run|Stop requested|Stop not confirmed|stop-token|stop-run|['"]\/stop|stop-button\.mjs/)
+    assert.ok(!body.includes(token))
+  }
+  for (const source of ['sample','recording','live']) {
+    const off = fault ? get : await start(source,false)
+    for (const method of ['GET','POST']) assert.equal(off('/stop',{host},method).status,404)
+    assert.equal(off('/stop-button.mjs').status,404)
+    for (const file of files.keys()) checkPublic(off(file==='index.html'?'/':'/'+file).body ?? '')
+  }
+  for (const body of files.values()) checkPublic(body)
+})
+
+await stopCheck('private',async ({get,page,token,path,start})=>{
+  assert.equal(page.headers['Content-Security-Policy'],policy)
+  assert.equal(page.headers['Cache-Control'],'no-store')
+  assert.ok(!page.body.includes(path))
+  assert.equal(page.body.split(token).length,2)
+  assert.match(page.body,/<div class="actions">\s*<button [^>]*>Stop the run<\/button>/)
+  assert.match(page.body,/<script type="module" src="stop-button.mjs"><\/script>/)
+  assert.doesNotMatch(page.body,/<script(?![^>]* src=)/)
+  const other = get('/',{host:local})
+  assert.equal(other.status,200)
+  assert.doesNotMatch(other.body,/stop-token|Stop the run|stop-button/)
+  assert.equal(get('/stop-button.mjs',{host:local}).status,404)
+  assert.ok(!get('/?other').body.includes(token))
+  const next = tokenOf((await start())('/').body)
+  assert.ok(next && next!==token)
+  for (const value of [undefined,'other:3141','LOCALHOST:3141','127.0.0.1:3142',[host,host]]) {
+    const body = get('/',{host:value}).body ?? ''
+    assert.ok(!body.includes(token) && !body.includes('Stop the run'))
+  }
+  const stream = get('/events')
+  try {
+    assert.ok(stream.chunks.length)
+    assert.ok(!stream.chunks.join('').includes(token))
+  } finally { stream.emit('close') }
+  assert.equal(get('/stop-button.mjs').status,200)
+  for (const file of [...files.keys(),'stop-button.mjs','missing']) {
+    assert.ok(!(get('/'+file).body ?? '').includes(token),file)
+  }
+},["host.startsWith('127.0.0.1')","true"])
+
+for (const [name,changes,mutation] of [
+  ['method',['GET','PUT'],["req.method !== 'POST'",'false']],
+  ['host',[local,undefined,[host,host],'example.org:3141','localhost:3000','LOCALHOST:3141','127.0.0.1'],["const host = single(req,'host')","const host = req.headers.host"]],
+  ['origin',[undefined,['http://'+host,'http://'+host],'https://'+host,'http://'+local,'http://'+host+'/'],["origin !== 'http://'+host",'false']],
+  ['token',[undefined,'short','f'.repeat(64)],['!timingSafeEqual(supplied,token)','false']],
+  ['body',[{'content-length':'1'},{'transfer-encoding':'chunked'}],["headers['transfer-encoding']",'undefined']]
+]) {
+  await stopCheck(name,async ({post,path})=>{
+    for (const value of changes) {
+      let change = {[name]:value}
+      if (name==='host') change = {host:value,origin:'http://'+(Array.isArray(value)?host:value)}
+      if (name==='token') change = {'x-stop-token':value}
+      if (name==='body') change = value
+      const res = name==='method' ? post({},value) : post(change)
+      assert.equal(res.status,name==='method'?405:403)
+      assert.equal(res.body,undefined)
+      assert.ok(mayContinue(path))
+    }
+  },mutation)
+}
+
+await stopCheck('port-80',async ({get,token})=>{
+  for (const suffix of ['',':80']) {
+    const host = '127.0.0.1'+suffix
+    assert.equal(tokenOf(get('/',{host},'GET',80).body),token)
+    const local = get('/',{host:'localhost'+suffix},'GET',80)
+    assert.equal(local.status,200)
+    assert.equal(tokenOf(local.body),undefined)
+    const headers = {host,origin:'http://127.0.0.1','x-stop-token':token}
+    assert.equal(get('/stop',headers,'POST',80).status,204)
+    assert.equal(get('/stop',{...headers,host:'localhost'+suffix,origin:'http://localhost'},'POST',80).status,403)
+  }
+},['port === 80','false'])
+
+await stopCheck('create',async ({post,path})=>{
+  assert.ok(mayContinue(path))
+  assert.equal(post({'content-length':'0'}).status,204)
+  assert.equal(lstatSync(path).mode & 0o777,0o600)
+  assert.equal(mayContinue(path),false)
+},['stop-file.mjs','0o600','0o400'])
+
+await stopCheck('existing',async ({post,path})=>{
+  writeFileSync(path,'keep')
+  const {ino} = lstatSync(path)
+  assert.equal(post().status,500)
+  assert.equal(lstatSync(path).ino,ino)
+  assert.equal(readFileSync(path,'utf8'),'keep')
+},['stop-file.mjs',"'wx'","'w'"])
+
+await stopCheck('retry',async ({post,path})=>{
+  assert.equal(post().status,204)
+  const {ino} = lstatSync(path)
+  assert.equal(post().status,204)
+  assert.equal(lstatSync(path).ino,ino)
+  rmSync(path)
+  writeFileSync(path,'replacement')
+  assert.equal(post().status,500)
+  assert.equal(readFileSync(path,'utf8'),'replacement')
+},['stop-file.mjs','current.ino !== created.ino','false'])
+
+for (const kind of ['symlink','dangling','directory','missing']) {
+  await stopCheck(kind,async ({post,path,dir})=>{
+    const target = path+'.target'
+    if (kind==='symlink') {
+      assert.equal(post().status,204)
+      renameSync(path,target)
+      writeFileSync(target,'keep')
+    }
+    if (kind==='missing') rmSync(dir+'/orders',{recursive:true})
+    else if (kind==='directory') mkdirSync(path)
+    else symlinkSync(target,path)
+    const res = post()
+    assert.equal(res.status,500)
+    assert.equal(res.body,undefined)
+    if (kind==='symlink' || kind==='dangling') assert.ok(lstatSync(path).isSymbolicLink())
+    if (kind==='symlink') assert.equal(readFileSync(target,'utf8'),'keep')
+    else assert.ok(!existsSync(target))
+  },kind==='symlink' ? ['stop-file.mjs','current = lstatSync','current = statSync']
+    : ['catch { return 500 }','catch { return 204 }'])
 }
 
 fileCheck('selection',(fault,path)=>{
@@ -946,12 +1176,15 @@ fileCheck('feed-writer',(fault,path)=>{
   } finally { writer.close() }
 })
 
-// Load a copy with one rule changed. Keep the fixtures and the real modules intact.
-function mutate(dir,file,from,to) {
-  const source = read(file).replaceAll("from './","from '../")
-  if (!source.includes(from)) throw Error('Missing fault target in '+file)
-  writeFileSync(dir+'/'+file,source.replace(from,to))
-  return import(dir+'/'+file)
+// Load a copy with a rule changed. Keep the fixtures and the real modules intact.
+function mutate(dir,file,from,to,...changes) {
+  let source = read(file).replaceAll("from './","from '../")
+  for (const [rule,replacement] of [[from,to],...changes]) {
+    if (!source.includes(rule)) throw Error('Missing fault target in '+file)
+    source = source.replace(rule,replacement)
+  }
+  writeFileSync(dir+'/'+file,source)
+  return import(dir+'/'+file+'?'+crypto.randomUUID())
 }
 
 async function checkSocket() {
@@ -1309,6 +1542,7 @@ await agentCheck('lock-errors',async ({start,feed,config,limits,dir})=>{
 await agentCheck('stop-start',async ({start,config,statuses,stopFile,limits,feed})=>{
   limits.purchases = 1
   const refuse = async ()=>{
+    assert.equal(mayContinue(config.stopFile),false)
     await assert.rejects(start(send=>send(free)),/stopFile/)
     assert.deepEqual(statuses,[])
     assert.ok(!existsSync(feed))
@@ -1328,13 +1562,14 @@ await agentCheck('stop-start',async ({start,config,statuses,stopFile,limits,feed
   symlinkSync('loop',stopFile+'/loop')
   config.stopFile = stopFile+'/loop/stop'
   await refuse()
-},['stop-file.mjs','return statSync(dirname(path)).isDirectory()','return true'])
+},['settings.mjs','newStopPath(stopFile)',''])
 
-await agentCheck('stop-path-error',async ({start,config,dir,limits})=>{
+await agentCheck('stop-path-error',async ({start,config,dir,limits,statuses})=>{
   limits.purchases = 1
   config.stopFile = dir+'/'+ 'x'.repeat(300)
   await assert.rejects(start(send=>send(free)),/stopFile/)
-},['stop-file.mjs',"error.code === 'ENOENT'",'true'])
+  assert.deepEqual(statuses,[])
+},['settings.mjs','newStopPath(stopFile)',''])
 
 await agentCheck('stop-is-feed',async ({start,config,feed,limits})=>{
   limits.purchases = 1
@@ -1518,7 +1753,7 @@ await agentCheck('absolute-paths',async ({config,start,limits,statuses})=>{
     config[key] = saved
   }
   assert.deepEqual(statuses,[])
-},['settings.mjs','!isAbsolute(value)','false'])
+},['settings.mjs','!isAbsolute(feed)','false'])
 
 await agentCheck('refused-settings',async ({config,limits,plans,file,dir},fault)=>{
   const validate = fault ? (await mutate(dir,'settings.mjs','realpathSync.native','String')).settings : settings
@@ -1528,6 +1763,7 @@ await agentCheck('refused-settings',async ({config,limits,plans,file,dir},fault)
   plans[agents[1]].socket = dir+'/other'
   const cases = [
     [config,'network','mainnet'], [config,'run',0], [config,'wallets',[]],
+    [config,'stopFile',dir],[config,'stopFile',dir+'/missing/stop'],
     [config,'feed',''], [config,'stopFile',undefined], [config,'stopFile',''], [config,'stopFile',dir+'/'],
     ...['maxFeeZats','pauseSeconds','retryWindowSeconds'].flatMap(key=>
       [undefined,0,1.5,-1].map(value=>[config,key,value])),
@@ -2380,7 +2616,8 @@ async function checkPage() {
   let stream
   const nodes = new Map()
   const node = () => Object.assign(new Node(),{
-    classList:{toggle(){}},dataset:{},contains:()=>false,matches:()=>false
+    classList:{toggle(){}},dataset:{},contains:()=>false,matches:()=>false,
+    focus(){if (!this.disabled) document.activeElement=this}
   })
   function get(selector) {
     if (!nodes.has(selector)) nodes.set(selector,node())
@@ -2410,6 +2647,20 @@ async function checkPage() {
       assert.throws(()=>send({...header,source:fault?'live':'unknown'}),/source/)
       assert.equal(get('#label').textContent,labels.recording)
     })
+    fileCheck('page-reconnect',(fault,path)=>{
+      const label = get('#notice'), said = 'Reconnected. A new run has started.'
+      const reopen = (source,session) => {
+        label.textContent = ''
+        stream.onmessage({data:JSON.stringify({...header,source,session})})
+        return label.textContent
+      }
+      for (const source of ['sample','recording']) {
+        reopen(source,source)
+        assert.equal(reopen(source,source+'-again'),fault ? '' : said)
+      }
+      reopen('live','live')
+      assert.equal(reopen('live','live-again'),'')
+    })
     fileCheck('live-stopped',(fault,path,clock)=>{
       const source = live(path,clock), run = source.open(send)
       assert.deepEqual(visible(),[])
@@ -2435,8 +2686,159 @@ async function checkPage() {
       assert.equal(get('#sales').textContent,'1')
       run.close()
     })
+    const button = get('#stop-run'), dialog = get('dialog')
+    let prompts
+    function readyButton(token) {
+      prompts = 0
+      Object.assign(button,{dataset:{stopToken:token},disabled:false,textContent:'Stop the run'})
+      send(header)
+    }
+    Object.assign(dialog,{
+      showModal(){prompts++;this.open=true},close(){this.open=false},
+      querySelector:selector=>[...dialog.children].find(n=>'.'+n.className===selector)
+    })
+    function find(text) {
+      const child = [...dialog.children].find(n=>n.textContent===text)
+      assert.ok(child,text)
+      return child
+    }
+    globalThis.window = {scrollY:0,scrollTo(){}}
+    button.textContent = 'Stop the run'
+    await import('./stop-button.mjs')
+    await checkAsync('button-dialog',async fault=>{
+      const calls = [], token = 'ab'.repeat(32)
+      readyButton(token)
+      const original = {fetch,setTimeout,clearTimeout}, timeout = AbortSignal.timeout
+      const clock = virtualClock()
+      globalThis.setTimeout = clock.set
+      globalThis.clearTimeout = clock.clear
+      AbortSignal.timeout = ms=>{
+        const controller = new AbortController()
+        clock.set(()=>controller.abort(),ms)
+        return controller.signal
+      }
+      globalThis.fetch = async (url,options)=>{
+        calls.push({url,...options})
+        if (fault) calls.push({url})
+        if (calls.length===1) return new Promise((_,reject)=>options.signal?.addEventListener('abort',reject))
+        if (calls.length===2) throw Error('offline')
+        return {status:calls.length===3?500:204}
+      }
+      try {
+        button.onclick()
+        button.onclick()
+        assert.ok(dialog.open)
+        assert.equal(prompts,1)
+        find('Stop new orders?')
+        find('Payments already sent are still followed.')
+        assert.ok(read('index.html').includes('<div role="status"><span id="notice" hidden>'))
+        const cancel = find('Keep running'), confirm = find('Stop the run')
+        assert.ok(document.activeElement===cancel)
+        for (const shiftKey of [false,true]) {
+          for (const target of [confirm,cancel]) {
+            let prevented = false
+            dialog.onkeydown({key:'Tab',shiftKey,preventDefault(){prevented=true}})
+            assert.ok(prevented && document.activeElement===target)
+          }
+        }
+        dialog.oncancel({preventDefault(){}})
+        await flush()
+        assert.ok(!dialog.open && !button.disabled && document.activeElement===button)
+        button.onclick()
+        find('Keep running').onclick()
+        await flush()
+        assert.ok(!dialog.open && document.activeElement===button)
+        assert.equal(calls.length,0)
+        for (let attempt=1;attempt<=4;attempt++) {
+          button.onclick()
+          button.onclick()
+          assert.ok(dialog.open)
+          assert.equal(prompts,attempt+2)
+          const confirm = find('Stop the run')
+          confirm.onclick()
+          confirm.onclick()
+          await flush()
+          assert.ok(!dialog.open)
+          assert.equal(calls.length,attempt)
+          assert.equal(calls.at(-1).url,'/stop')
+          assert.equal(calls.at(-1).method,'POST')
+          assert.equal(calls.at(-1).headers['x-stop-token'],token)
+          assert.equal(calls.at(-1).body,undefined)
+          assert.equal(get('#connection').textContent,'')
+          const dismiss = get('#hide-notice')
+          assert.ok(document.activeElement===dismiss && !dismiss.hidden)
+          if (attempt===1) {
+            clock.until(4999)
+            await flush()
+            assert.ok(button.disabled)
+            clock.until(5000)
+            await flush()
+          }
+          clock.until(clock.now()+6000)
+          assert.ok(!get('#notice').hidden && document.activeElement===dismiss && !dismiss.hidden)
+          if (attempt<4) {
+            assert.ok(!button.disabled && !get('#notice').hidden)
+            assert.equal(get('#notice').textContent,"Stop not confirmed. Press Ctrl+C in the runner's terminal or create the stop file by hand. If the reader was restarted, reload the page.")
+            dismiss.onclick()
+            assert.ok(get('#notice').hidden && document.activeElement===button)
+          }
+        }
+        assert.ok(button.disabled && !get('#notice').hidden)
+        assert.equal(get('#notice').textContent,'Stop requested. The runner confirms it in its terminal.')
+        assert.equal(button.textContent,'Stop requested')
+        stream.onerror()
+        send(header)
+        assert.ok(button.disabled)
+        assert.equal(get('#notice').textContent,'Stop requested. The runner confirms it in its terminal.')
+        assert.equal(button.textContent,'Stop requested')
+        get('#hide-notice').onclick()
+        assert.ok(get('#notice').hidden && document.activeElement===get('#history'))
+        send({...header,run:header.run+1})
+        assert.equal(button.textContent,'Stop the run')
+        assert.ok(!button.disabled)
+
+        const late = Promise.withResolvers()
+        globalThis.fetch = ()=>late.promise
+        const previous = button.onclick()
+        find('Stop the run').onclick()
+        await flush()
+        assert.ok(button.disabled)
+        send({...header,run:header.run+2})
+        late.resolve({status:204})
+        await previous
+        assert.equal(button.textContent,'Stop the run')
+        assert.ok(!button.disabled && get('#notice').hidden)
+        assert.ok(document.activeElement===button)
+      } finally {
+        Object.assign(globalThis,original)
+        AbortSignal.timeout = timeout
+      }
+    })
+    await agentCheck('button-runner',async ({dir,feed,stopFile,start,calls,until,limits,lines})=>{
+      limits.purchases = 2
+      const done = start(send=>send(free))
+      await flush()
+      assert.equal(calls.length,1)
+      const server = await reader(dir,{SOURCE:'live',FEED_FILE:feed,STOP_FILE:stopFile})
+      const original = globalThis.fetch
+      try {
+        readyButton(tokenOf(request('/',{host},'GET',server).body))
+        globalThis.fetch = async (url,{headers,method})=>request(url,{host,origin:'http://'+host,...headers},method,server)
+        const click = button.onclick()
+        find('Stop the run').onclick()
+        await click
+        assert.equal(button.textContent,'Stop requested')
+        await until(1000)
+        assert.equal(calls.length,1)
+        assert.equal((await done).purchases,1)
+        assert.equal(lines[1],'Stopping on stopFile')
+      } finally {
+        server.emit('close')
+        globalThis.fetch = original
+      }
+    },['run.mjs',"if (!mayContinue(stopFile)) return stop('stopFile')",''])
   } finally {
-    for (const key of ['document','matchMedia','cancelAnimationFrame','requestAnimationFrame','ResizeObserver','EventSource']) delete globalThis[key]
+    for (const key of ['document','window','matchMedia','cancelAnimationFrame','requestAnimationFrame','ResizeObserver','EventSource']) delete globalThis[key]
   }
 }
 await checkPage()

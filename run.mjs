@@ -1,6 +1,6 @@
 import {closeSync, openSync, realpathSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
-import {mayContinue} from './stop-file.mjs'
+import {mayContinue, newStopPath} from './stop-file.mjs'
 import {agents} from './model.mjs'
 import {timer} from './feed-file.mjs'
 import {feedWriter} from './feed-writer.mjs'
@@ -18,7 +18,7 @@ function openRun(feed,stopFile,run,wallets) {
   catch { throw Error(failed) }
   const base = join(dir,'run'+run)
   const lock = base+'.lock', report = base+'.report.txt'
-  const stop = join(realpathSync.native(dirname(stopFile)),basename(stopFile))
+  const stop = newStopPath(stopFile)
   if ([lock,report,join(dir,basename(feed))].includes(stop)) throw Error('Use a separate stopFile')
   try { closeSync(openSync(lock,'wx',0o600)) }
   catch (error) {
@@ -129,7 +129,6 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
   const handlers = stopSignals.map(signal=>[signal,()=>interrupt(signal)])
   for (const [signal,handler] of handlers) signals.on(signal,handler)
   try {
-    if (!mayContinue(stopFile)) throw Error('Check stopFile and its directory')
     try { await Promise.all(agents.map(name=>ready(plans[name].socket,daemon.call))) }
     catch (error) { if (!orders.signal.aborted) throw error }
     if (orders.signal.aborted) return

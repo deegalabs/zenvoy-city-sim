@@ -24,6 +24,7 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
   }
   function close(scroll = previousScroll) {
     map.highlight()
+    dialog.onkeydown = null
     if (dialog.open) dialog.close()
     if (opener) {
       opener.focus({preventScroll:true})
@@ -52,11 +53,11 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
   }
 
   // Each step gets fresh controls and a single answer, even on double clicks.
-  function ask(build) {
+  function ask(build, cancelText='Cancel') {
     return new Promise(resolve => {
       cancel = () => resolve('cancelled')
       build(resolve)
-      el(dialog,'button','Cancel','cancel').onclick = cancel
+      el(dialog,'button',cancelText,'cancel').onclick = cancel
     })
   }
   function choose(buy, state) {
@@ -81,7 +82,7 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
       }
     })
   }
-  function review(title, fields, action, explanation, memo) {
+  function review(title, fields, action, explanation, memo, cancelText) {
     step(title)
     if (memo) el(dialog,'p',memo)
     for (const [key,value] of fields) {
@@ -93,7 +94,7 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
     if (explanation) el(dialog,'p',explanation)
     return ask(resolve => {
       el(dialog,'button',action,'primary').onclick = () => resolve('continue')
-    })
+    },cancelText)
   }
 
   // A live source can open the hosted ZenvoyPay checkout here.
@@ -166,6 +167,28 @@ export function visitorActions({dialog, current, map, command, notice, setBlocke
   }
   return {
     open,
+    async confirm(button,title,explanation,cancelText) {
+      if (opener) return false
+      opener = button
+      previousScroll = window.scrollY
+      const answer = review(title,[],button.textContent,explanation,undefined,cancelText)
+      const keep = dialog.querySelector('.cancel')
+      const proceed = dialog.querySelector('.primary')
+      keep.autofocus = true
+      // With two choices, Tab and Shift+Tab both move to the other one.
+      dialog.onkeydown = event => {
+        if (event.key !== 'Tab') return
+        event.preventDefault()
+        const next = document.activeElement === keep ? proceed : keep
+        next.focus()
+      }
+      dialog.showModal()
+      keep.focus()
+      const result = await answer
+      if (opener !== button) return false
+      close()
+      return result === 'continue'
+    },
     available: wallet.available,
     reset() {
       uncertain = false

@@ -38,7 +38,7 @@ Run `node check.mjs`. Each check also runs against a deliberate fault. To see an
 ## Event sources
 
 - `SOURCE=sample` is the default for `node serve.mjs` and the only static build. It offers pause, fund and buy.
-- `SOURCE=live FEED_FILE=run.jsonl node serve.mjs` follows appends without controls. New readers get up to the last 1,000 steps. Shrinking or replacing the file starts a new run. After 60 seconds without a valid line the page keeps its state and shows a stopped notice until the next valid line.
+- `SOURCE=live FEED_FILE=run.jsonl node serve.mjs` follows appends without controls by default. New readers get up to the last 1,000 steps. Shrinking or replacing the file starts a new run. After 60 seconds without a valid line the page keeps its state and shows a stopped notice until the next valid line.
 - `SOURCE=recording FEED_FILE=run.jsonl node serve.mjs` replays a saved run once per connection, with pause and resume. It preserves the gaps between recorded times.
 
 Both file sources require a readable UTF-8 JSON Lines file. End each line with a newline and keep it within 4,096 bytes. The first line needs a positive `run` number and a `wallets` array with one entry per agent and one for `person`. Each entry has `name`, `balance` and optional `limit` and `maxFee` in integer zatoshis. The source supplies the page's `source`, `offers`, `controls` and step sequence numbers.
@@ -124,7 +124,7 @@ The page shows only the request for an unpaid order. Delivery clears the waiting
 ### What stops the whole run
 
 - The time or purchase limit is reached. The spending limit is reached or the next reservation would exceed it.
-- You create `stopFile`, or the runner cannot check it. The runner checks before every reservation and every 20 seconds. Only you create or remove the file.
+- `stopFile` exists, or the runner cannot check it. The runner checks before every reservation and every 20 seconds.
 - You send SIGINT, SIGTERM or SIGHUP.
 - A repeat gives a different transaction ID, or two orders share one ID. If the ID changes, the runner counts both reservations.
 - A payment exceeds `maxZats`, needs operator review or occurs on an order that expected a refusal.
@@ -141,6 +141,22 @@ The runner prints and saves the reason for a stop or failure, open and mismatche
 A report without the totals line is incomplete. Every `request` in the feed without a later `paid` or `refused` may be paid.
 
 The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
+
+### Stop the run from this machine
+
+To enable **Stop the run**, start the live reader with the runner's feed. Set `STOP_FILE` to the same path as `stopFile` in the runner's settings. Both programs print the absolute path at startup. A new run needs a stop file that does not exist yet.
+
+```sh
+SOURCE=live FEED_FILE=/home/alex/feeds/run1.jsonl STOP_FILE=/home/alex/feeds/STOP node serve.mjs
+```
+
+Open `http://127.0.0.1:3000/` to use the button. The page at `localhost` is read-only for live runs. **Any program or account on this computer that can reach the port can also stop the run.** If you restart the reader, reload the page.
+
+Confirming asks the reader to create the stop file. Removing it before the runner checks again (up to 20 seconds) cancels the stop. Wait for `Stopping on stopFile` in the runner's terminal. You can also create the file by hand or press Ctrl+C once in that terminal to stop without a file.
+
+The reader does not start with `STOP_FILE` while that file exists. To restart it during a stop, wait for `Stopping on stopFile`, then start it without `STOP_FILE`.
+
+The runner stops placing new orders and follows payments already sent. An order already handed to a payment service may still be paid.
 
 ## Prepare a testnet lab
 

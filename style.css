@@ -158,7 +158,8 @@ dialog .cancel:hover { background:var(--raised) }
   .milestones { gap:3px 9px }
   #received { display:block; margin:2px 0 }
 }
-#notice { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); width:max-content; max-width:92%; background:#303642; border:1px solid #828b9c; border-radius:10px; padding:12px 20px; box-shadow:0 4px 24px #0006 }
+.notice { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); width:max-content; max-width:92%; display:flex; align-items:center; gap:14px }
+.notice:has(#notice:not([hidden])) { background:#303642; border:1px solid #828b9c; border-radius:10px; padding:12px 20px; box-shadow:0 4px 24px #0006 }
 @media(min-width:951px) and (min-height:601px) {
   body { height:auto; --board-height:calc(100dvh - clamp(76px,10vh,104px) - var(--space)) }
   #map { height:var(--board-height); position:sticky; top:var(--space) }
