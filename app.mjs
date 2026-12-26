@@ -308,13 +308,14 @@ function playback() {
 $('#toggle').onclick = () => { paused = !paused; playback() }
 document.addEventListener('visibilitychange',playback)
 let noticeTimer
-function notice(text) {
+export function notice(text) {
   clearTimeout(noticeTimer)
+  if (!text) return $('#notice').hidden = true
   write($('#notice'),text).hidden = false
   noticeTimer = setTimeout(() => $('#notice').hidden = true,4000)
 }
 
-const actions = visitorActions({
+export const actions = visitorActions({
   dialog:$('dialog'), current:()=>state, map, command, notice,
   setBlocked(blocked) {
     for (const button of [$('#buy'),$('#fund')]) button.ariaDisabled = blocked ? 'true' : null

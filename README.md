@@ -38,7 +38,7 @@ Run `node check.mjs`. Each check also runs against a deliberate fault. To see an
 ## Event sources
 
 - `SOURCE=sample` is the default for `node serve.mjs` and the only static build. It offers pause, fund and buy.
-- `SOURCE=live FEED_FILE=run.jsonl node serve.mjs` follows appends without controls. New readers get up to the last 1,000 steps. Shrinking or replacing the file starts a new run. After 60 seconds without a valid line the page keeps its state and shows a stopped notice until the next valid line.
+- `SOURCE=live FEED_FILE=run.jsonl node serve.mjs` follows appends without controls by default. New readers get up to the last 1,000 steps. Shrinking or replacing the file starts a new run. After 60 seconds without a valid line the page keeps its state and shows a stopped notice until the next valid line.
 - `SOURCE=recording FEED_FILE=run.jsonl node serve.mjs` replays a saved run once per connection, with pause and resume. It preserves the gaps between recorded times.
 
 Both file sources require a readable UTF-8 JSON Lines file. End each line with a newline and keep it within 4,096 bytes. The first line needs a positive `run` number and a `wallets` array with one entry per agent and one for `person`. Each entry has `name`, `balance` and optional `limit` and `maxFee` in integer zatoshis. The source supplies the page's `source`, `offers`, `controls` and step sequence numbers.
@@ -124,7 +124,7 @@ The page shows only the request for an unpaid order. Delivery clears the waiting
 ### What stops the whole run
 
 - The time or purchase limit is reached. The spending limit is reached or the next reservation would exceed it.
-- You create `stopFile`, or the runner cannot check it. The runner checks before every reservation and every 20 seconds. Only you create or remove the file.
+- `stopFile` exists, or the runner cannot check it. The runner checks before every reservation and every 20 seconds.
 - You send SIGINT, SIGTERM or SIGHUP.
 - A repeat gives a different transaction ID, or two orders share one ID. If the ID changes, the runner counts both reservations.
 - A payment exceeds `maxZats`, needs operator review or occurs on an order that expected a refusal.
@@ -142,6 +142,16 @@ A report without the totals line is incomplete. Every `request` in the feed with
 
 The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
 
+### Stop the run from this machine
+
+The optional **Stop the run** button is for this machine only. Start the live reader with the runner's feed and the absolute stop file path it prints.
+
+```sh
+SOURCE=live FEED_FILE=/home/alex/feeds/run1.jsonl STOP_FILE=/home/alex/feeds/STOP node serve.mjs
+```
+
+Confirming creates the stop file. Only you remove it. Pressing Ctrl+C once in the runner's terminal requests the same stop without creating a file. In both cases the runner stops placing new orders and follows payments already sent.
+
 ## Prepare a testnet lab
 
 DeegaLabs runs these three demo shops on one machine. Each shop has a till, a small wallet that receives its payments. The shop gets the till's address and viewing key. That key also shows the till's returns. The shops, agents and tills share one OS user. None is isolated from the others. Do not use this lab to demonstrate key isolation.
@@ -151,7 +161,7 @@ Use an empty directory outside this checkout. The helper writes files and prints
 This lab runs on Linux only and needs port 443 free on 127.0.0.11, 127.0.0.12 and 127.0.0.13. In the zenvoy402 repository, run `cargo build --release -p zenvoyd -p zenvoy-demo-merchant` and put both binaries on `PATH`. Run the lab commands from this repository's root.
 
 1. Run `node lab.mjs create /home/alex/lab`. Follow the wallet, address and certificate steps. Add the three lines to `/etc/hosts`.
-2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments do not give 4 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
+2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments can leave 3 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
 3. Run `node lab.mjs settings /home/alex/lab 1 500000 300000 600000`. Replace the example run number and balances. Enter the spendable balances shown by `status` in zats, in the order news, data, support.
 
 Before repeating `cert`, delete `ca.pem`, `cert.pem` and `key.pem` in that shop's directory. Otherwise the command replaces the first two files and then fails on the existing key, leaving mismatched files.
