@@ -33,7 +33,7 @@ For Buy, `checkout()` in `actions.mjs` shows a five-minute sample summary. A liv
 
 ## Checks
 
-Run `node check.mjs`. Each check also runs against a deliberate fault. To see an individual failure, run `node check.mjs --break overlap` or substitute any check name printed by the suite. The timing checks use a virtual clock.
+Run `node check.mjs`. Each check also runs against a deliberate fault. To see an individual failure, run `node check.mjs --break overlap` or substitute any check name printed by the suite. The timing checks use a virtual clock. The exit code checks start real Node processes with fake daemons. If the system blocks Unix socket listening, the socket check reports a skip, including with `--break socket-transport`.
 
 ## Event sources
 
@@ -59,8 +59,8 @@ Use a shop name followed by a dash and digits for `invoice`, or a local `group`.
 ```json
 {
   "network": "testnet",
-  "feed": "run.jsonl",
-  "stopFile": "STOP",
+  "feed": "/home/alex/feeds/run1.jsonl",
+  "stopFile": "/home/alex/feeds/STOP",
   "run": 1,
   "maxFeeZats": 10000,
   "pauseSeconds": 30,
@@ -88,34 +88,38 @@ Use a shop name followed by a dash and digits for `invoice`, or a local `group`.
 
 ### Before you start
 
-Use a new feed file and a new run number each time. Keep the feeds in the same directory. The runner creates a private lock there, such as `run1.lock`. It keeps the lock when it exits. A second run with that number in that directory cannot place orders. Leave the locks in place. Start the live reader after the runner creates the feed.
+**Use only one runner at a time per daemon.** Two runners can reach the same daemon from different directories. Their spending limits add up.
 
-Use positive integers for limits, prices, fees and times. Use HTTPS URLs with a host name. Leave out ports, credentials and fragments. Give each agent a separate Unix socket. Two links to the same socket count as one. Each daemon must be on testnet, synced and unpaused with at least one spendable note.
+Use separate absolute paths for `feed` and `stopFile`. Both directories must exist. Keep the feeds in the same directory and use a new feed name and run number for each run. The runner keeps a private lock such as `run1.lock` in that directory. Leave it in place. If the lock exists, use a new run number. If only the feed name is taken, choose another name and keep the run number. Start the live reader after the runner creates the feed.
+
+Use positive integers for limits, prices, fees and times. Use HTTPS URLs with a host name. Leave out ports, credentials and fragments. Give each agent a separate Unix socket. Two links to the same socket count as one. Each daemon must be on testnet, synced and unpaused with at least one spendable note. If a socket is missing, the runner names the agent whose daemon is not running.
 
 **Set each daemon's price caps, budget and fee ceiling before you start.** Match the runner settings to them. Run without `--tor` and set `--max-wait` to at least 120 seconds. With other settings the daemon can forget a payment sooner. A repeat could then pay twice.
 
-Choose a separate path for `stopFile`. Its directory must exist. The runner refuses to start if the file exists or it cannot check the path. It also refuses invalid settings, a failed daemon check or a failure to create the lock or feed.
+Keep `stopFile` separate from the lock and report. The runner refuses to start if the stop file exists or it cannot check the path. It also refuses invalid settings, a failed daemon check or a failure to create the lock, report or feed. At startup it prints the full stop file path.
 
 ### Orders and reports
 
-Agents cycle through their lists at the same time. Each waits `pauseSeconds` between orders. Base URLs may repeat. Each new GET adds `zenvoy_order` with the run and order numbers.
+Agents cycle through their lists at the same time. An empty list places no orders. Each agent waits `pauseSeconds` between orders. The run ends when all agents finish. Base URLs may repeat. Each new GET adds `zenvoy_order` with the run number, order number and a random ID for the runner process.
 
 To test a refusal, add a field such as `"expectRefusal": "price_not_allowed"` to an order. The choices are `paused`, `merchant_not_allowed`, `payee_mismatch`, `price_not_allowed`, `rate_limited` and `budget_exhausted`. Any other result, including a different refusal or a free answer, increments `mismatched`. The runner prints the agent and order number.
 
 The runner reserves `maxZats + maxFeeZats` for each order. Minute and final reports show the price paid in `zats`. The `counted` total includes the maximum fee for each payment and all open reservations. The daemon omits actual fees. Its own note splits also pay fees the runner cannot see. **The runner sees a price above the maximum only after payment.** Orders already in flight can push the total past the limit.
 
-An unexpected free answer counts as `unpaid`. So does a first reply of `fetch_failed` without a transaction ID. On a repeat that reply proves nothing about the earlier payment. The page shows only the request for an unpaid order. In a feed without blocks or confirmations, delivery takes a payment off the waiting list.
+The runner counts a payment before writing it to the feed. It requires a positive integer amount and a valid transaction ID. If the feed write fails, the final report still lists the paid order and includes its price in the totals.
 
-**A lost answer is never retried.** The runner repeats the same request only for a retryable `not_accepted`, `payment_failed` or `fetch_failed` with a pending transaction ID. The retry window starts at the first request. Set `retryWindowSeconds` from 1 to 80. A slow reply may leave no time to repeat.
+An unexpected free answer counts as `unpaid`. If the first reply has no transaction ID, `fetch_failed` means nothing was sent. The same applies to `payment_failed` only when `retryable` is the boolean `true`. Both are temporary failures and count as `unpaid`. Any other `payment_failed` without a transaction ID leaves the order `unknown`. On a repeat, neither failure rules out an earlier payment.
+
+The page shows only the request for an unpaid order. Delivery clears the waiting list entry in a feed without blocks or confirmations. If a live feed later reports a block, the payment returns to the list. The sample keeps delivered orders on the list while they await confirmation.
+
+**The runner never repeats an order without a transaction ID.** The runner repeats the same request only for a retryable `not_accepted`, `payment_failed` or `fetch_failed` with a pending transaction ID. The retry window starts at the first request. Set `retryWindowSeconds` from 1 to 80. A slow reply may leave no time to repeat.
 
 ### What stops one agent
 
 - A lost or unclear answer leaves the order `unknown`.
 - A pending payment that cannot be settled, including when the retry window expires, leaves the order `unresolved`.
-- Five consecutive replies of `busy`, `unavailable` or `too_many_requests` stop that agent. The usual pause applies between orders.
+- Five temporary failures in a row stop that agent. The two unpaid failures above count alongside `busy`, `unavailable` and `too_many_requests`. A success resets the count.
 - Two consecutive orders ending in other unmapped errors stop that agent. These are `invalid_request`, `unsupported_challenge`, `no_compatible_option`, `policy_expired` and `response_too_large`.
-
-An empty list places no orders. The run ends when all agents finish.
 
 ### What stops the whole run
 
@@ -126,8 +130,12 @@ An empty list places no orders. The run ends when all agents finish.
 - A payment exceeds `maxZats`, needs operator review or occurs on an order that expected a refusal.
 - A feed write fails or an agent raises an unexpected error.
 
-A stop prevents new orders. The runner follows orders already sent for up to 240 seconds. The daemon may poll the shop for 120 seconds. The extra time allows for a fetch and the retry window. A second signal ends the wait immediately. The same final report applies.
+When a stop begins, the runner prints one line giving the reason and stops placing orders. The first SIGHUP works like SIGINT or SIGTERM. The runner waits for orders already sent. After the first signal, only SIGINT or SIGTERM ends the wait early. Further SIGHUP signals never shorten the wait.
 
-**An unknown or unresolved order may still be paid.** Each keeps its full reservation. The runner prints one line per open order with the agent and order number. It exits with a nonzero status if any remain. Check those payments before another run.
+The runner waits up to 400 seconds because one daemon call can take about 370 seconds, or longer if it has to wait for a wallet sync. Any order still open then is reported as `unresolved` and the runner exits with code 1.
+
+**An unknown or unresolved order may still be paid.** Each keeps its full reservation. Check those payments before another run.
+
+The runner prints a final report with one line per open order naming the agent and order number, followed by the totals. It also saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report. The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
 
 Private while in development. No licence has been chosen.

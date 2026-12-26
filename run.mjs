@@ -1,4 +1,4 @@
-import {closeSync, openSync, realpathSync} from 'node:fs'
+import {closeSync, openSync, realpathSync, unlinkSync, writeFileSync} from 'node:fs'
 import {basename, dirname, join} from 'node:path'
 import {mayContinue} from './stop-file.mjs'
 import {agents} from './model.mjs'
@@ -8,16 +8,39 @@ import {client, ready, socketTransport} from './daemon.mjs'
 import {settings} from './settings.mjs'
 import {agent} from './agent.mjs'
 
-const drainMs = 240000
+const drainMs = 400000
 const stopSignals = ['SIGINT','SIGTERM','SIGHUP']
 
-function lockRun(feed,run,stopFile) {
-  const dir = realpathSync.native(dirname(feed))
-  const lock = join(dir,'run'+run+'.lock')
+function openRun(feed,stopFile,run,wallets) {
+  const failed = 'Could not create the lock for run '+run
+  let dir
+  try { dir = realpathSync.native(dirname(feed)) }
+  catch { throw Error(failed) }
+  const base = join(dir,'run'+run)
+  const lock = base+'.lock', report = base+'.report.txt'
   const stop = join(realpathSync.native(dirname(stopFile)),basename(stopFile))
-  if (stop===lock || stop===join(dir,basename(feed))) throw Error('Use a separate stopFile')
+  if ([lock,report,join(dir,basename(feed))].includes(stop)) throw Error('Use a separate stopFile')
   try { closeSync(openSync(lock,'wx',0o600)) }
-  catch { throw Error('Cannot lock run '+run+'. Use a new run number.') }
+  catch (error) {
+    if (error.code === 'EEXIST') throw Error('Cannot lock run '+run+'. Use a new run number.')
+    throw Error(failed)
+  }
+  let fd, writer
+  try {
+    fd = openSync(report,'wx',0o600)
+    writer = feedWriter(feed,{run,wallets})
+  } catch (error) {
+    if (fd !== undefined) { closeSync(fd); unlinkSync(report) }
+    unlinkSync(lock)
+    throw fd === undefined ? Error('Cannot create run report') : error
+  }
+  return {
+    append:writer.append,
+    finish(lines) {
+      try { writeFileSync(fd,lines.join('\n')+'\n') }
+      finally { closeSync(fd); writer.close() }
+    }
+  }
 }
 
 export async function runAgents(file, {clock=timer, transport=socketTransport, signals=process, print=console.log} = {}) {
@@ -26,54 +49,59 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
   const orders = new AbortController()
   const controller = new AbortController()
   const daemon = client(clock,transport,controller.signal)
+  const details = []
   let writer, start, deadline, pulse, drain, failure
   let inFlight = 0, nextReport = 60000, interrupted = false
   const cost = max => max + maxFeeZats
+  const duration = limits.minutes*60000
 
-  function report() {
-    print(Object.entries(counts).map(([key,n])=>key+'='+n).join(' '))
+  const totals = ()=>Object.entries(counts).map(([key,n])=>key+'='+n).join(' ')
+  function fail(message) {
+    failure ??= Error(message)
+    stop(message)
   }
-  function stop(message) {
-    if (message) failure ??= Error(message)
+  function stop(cause) {
     if (orders.signal.aborted) return
+    print('Stopping on '+cause)
     orders.abort()
     if (!writer) controller.abort()
-    else drain = clock.set(()=>controller.abort(),drainMs)
+    else drain = clock.set(()=>controller.abort('timeout'),drainMs)
   }
-  function interrupt() {
-    if (interrupted) controller.abort()
+  function interrupt(signal) {
+    if (interrupted && signal !== 'SIGHUP') controller.abort()
     interrupted = true
-    stop()
+    stop(signal)
   }
   function heartbeat() {
-    if (!mayContinue(stopFile)) stop()
+    if (!mayContinue(stopFile)) stop('stopFile')
     try { writer.append({what:'heartbeat'}) }
-    catch (error) { return stop(error.message) }
+    catch (error) { return fail(error.message) }
     if (clock.now()-start >= nextReport) {
-      report()
+      print(totals())
       nextReport += 60000
     }
     pulse = clock.set(heartbeat,20000)
   }
   const session = {
-    counts, print, stop, payments:new Set(), number:run, retryWindowSeconds,
+    counts, print, fail, details, payments:new Set(), number:run, retryWindowSeconds,
     pause:()=>daemon.pause(pauseSeconds*1000,orders.signal),
     write(event) {
       try {
         writer.append({...event,t:Math.floor((clock.now()-start)/1000)})
       } catch (error) {
-        stop(error.message)
+        fail(error.message)
         throw error
       }
     },
     count(max) { counts.counted += cost(max) },
     reserve(max) {
       if (orders.signal.aborted) return
-      if (!mayContinue(stopFile)) return stop()
-      if (clock.now()-start >= limits.minutes*60000 || cost(max) > limits.zats-counts.counted) return stop()
+      if (!mayContinue(stopFile)) return stop('stopFile')
+      if (clock.now()-start >= duration) return stop('time limit')
+      if (cost(max) > limits.zats-counts.counted) return stop('spending limit')
       this.count(max)
       inFlight++
-      if (++counts.purchases === limits.purchases) stop()
+      if (++counts.purchases === limits.purchases) stop('purchase limit')
       return counts.purchases
     },
     settle(max,spent) {
@@ -83,42 +111,49 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
         counts.counted -= max - spent
         if (spent === 0) counts.counted -= maxFeeZats
         counts.zats += spent
-        if (spent > max) stop('Daemon payment exceeded the configured maximum')
+        if (spent > max) fail('Daemon payment exceeded the configured maximum')
       }
-      if (!inFlight && counts.counted >= limits.zats) stop()
+      if (!inFlight && counts.counted >= limits.zats) stop('spending limit')
     }
   }
 
-  for (const signal of stopSignals) signals.on(signal,interrupt)
+  const handlers = stopSignals.map(signal=>[signal,()=>interrupt(signal)])
+  for (const [signal,handler] of handlers) signals.on(signal,handler)
   try {
     if (!mayContinue(stopFile)) throw Error('Check stopFile and its directory')
     try { await Promise.all(agents.map(name=>ready(plans[name].socket,daemon.call))) }
     catch (error) { if (!orders.signal.aborted) throw error }
     if (orders.signal.aborted) return
-    lockRun(feed,run,stopFile)
-    writer = feedWriter(feed,{run,wallets})
+    writer = openRun(feed,stopFile,run,wallets)
     start = clock.now()
-    deadline = clock.set(stop,limits.minutes*60000)
+    print('Stop file '+stopFile)
+    deadline = clock.set(()=>stop('time limit'),duration)
     pulse = clock.set(heartbeat,20000)
     await Promise.all(agents.map(async name=>{
       try { await agent(name,plans[name],session,daemon) }
-      catch (error) { stop(error.message) }
+      catch (error) { fail(error.message) }
     }))
     if (failure) throw failure
     return counts
   } finally {
     controller.abort()
     for (const id of [deadline,pulse,drain]) if (id !== undefined) clock.clear(id)
-    for (const signal of stopSignals) signals.off(signal,interrupt)
-    writer?.close()
-    report()
+    for (const [signal,handler] of handlers) signals.off(signal,handler)
+    details.push(totals())
+    for (const line of details) print(line)
+    writer?.finish(details)
   }
 }
 
 if (import.meta.main) {
+  for (const stream of [process.stdout,process.stderr]) {
+    stream.on('error',error=>{
+      if (error.code !== 'EPIPE' && error.code !== 'EIO') throw error
+    })
+  }
   try {
     const counts = await runAgents(process.argv[2])
-    if (counts?.unknown || counts?.unresolved) process.exitCode = 1
+    if (counts?.unknown || counts?.unresolved || counts?.mismatched) process.exitCode = 1
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1

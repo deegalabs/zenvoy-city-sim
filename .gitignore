@@ -6,3 +6,4 @@ dist/
 settings.json
 run*.jsonl
 run*.lock
+run*.report.txt

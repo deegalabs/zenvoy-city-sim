@@ -1,6 +1,8 @@
+import {randomUUID} from 'node:crypto'
 import {rules} from './model.mjs'
 import {validTxid} from './events.mjs'
 
+const runner = randomUUID()
 const reasons = new Map(Object.entries({
   paused:'Paused', merchant_not_allowed:'DomainNotAllowed', payee_mismatch:'PayToMismatch',
   price_not_allowed:'ExceedsPerCall', rate_limited:'RateLimited', budget_exhausted:'ExceedsDailyBudget'
@@ -23,14 +25,16 @@ export async function agent(who, {socket,purchases}, run, daemon) {
     const group = run.reserve(maxZats)
     if (!group) return
     const purchase = {who,site,item,group}
-    const target = url + (url.includes('?') ? '&' : '?') + 'zenvoy_order=' + run.number + '-' + group
+    const target = url + (url.includes('?') ? '&' : '?') + 'zenvoy_order=' + run.number + '-' + group + '-' + runner
     const line = JSON.stringify({method:'pay_and_fetch',params:{url:target,method:'GET'}})+'\n'
     run.write({what:'request',...purchase})
     const {payment,refusal,hold,extra,transient,unmapped,unpaid} = await follow(daemon,socket,line,expectRefusal,run)
 
     const mismatch = expectRefusal && refusal !== expectRefusal
     if (mismatch) run.counts.mismatched++
-    if (hold || mismatch) run.print([who,'order='+group,hold,mismatch && 'mismatched'].filter(Boolean).join(' '))
+    const label = who+' order='+group
+    if (hold) run.details.push(label+' '+hold+(mismatch?' mismatched':''))
+    else if (mismatch) run.print(label+' mismatched')
     if (unpaid) run.counts.unpaid++
     if (hold) {
       run.counts[hold]++
@@ -41,9 +45,14 @@ export async function agent(who, {socket,purchases}, run, daemon) {
     }
     if (payment) {
       const {amount_zats:zec,txid} = payment
-      run.write({what:'paid',...purchase,zec,txid})
       run.settle(maxZats,zec)
-      run.write({what:'delivered',who:site,buyer:who,item,group})
+      try {
+        run.write({what:'paid',...purchase,zec,txid})
+        run.write({what:'delivered',who:site,buyer:who,item,group})
+      } catch (error) {
+        run.details.push(label+' paid zats='+zec)
+        throw error
+      }
     } else {
       run.settle(maxZats,0)
       if (refusal) {
@@ -67,17 +76,17 @@ function outcome(reply,pending,expectRefusal,run) {
   if (payment === null) return pending ? unresolved : {unpaid:!expectRefusal}
   const txid = error ? error.txid : payment?.txid
   if (pending && txid && txid !== pending) {
-    run.stop('Changed transaction id')
+    run.fail('Changed transaction id')
     return {...unresolved,extra:true}
   }
   if (txid !== undefined && !validTxid(txid)) return unknown
   if (txid && !pending) {
     if (run.payments.has(txid)) {
-      run.stop('Payment already counted')
+      run.fail('Payment already counted')
       return unresolved
     }
     run.payments.add(txid)
-    if (expectRefusal) run.stop('Expected a refusal but the daemon paid')
+    if (expectRefusal) run.fail('Expected a refusal but the daemon paid')
   }
   if (!error) {
     if (!txid || !Number.isSafeInteger(payment.amount_zats) || payment.amount_zats <= 0) return unknown
@@ -89,10 +98,12 @@ function outcome(reply,pending,expectRefusal,run) {
   if (!refusal && code !== 'not_accepted') run.counts.unmapped++
   if (txid) {
     if (pendingCodes.has(code) && retryable === true) return {retry:txid}
-    run.stop('Payment needs operator review')
+    run.fail('Payment needs operator review')
     return unresolved
   }
-  if (!pending && code === 'fetch_failed') return {unpaid:true}
+  if (!pending && (code === 'fetch_failed' || (code === 'payment_failed' && retryable === true))) {
+    return {unpaid:true,transient:true}
+  }
   const transient = temporary.has(code)
   if (!refusal && !transient && !noPayment.has(code)) return unknown
   if (pending) return unresolved
@@ -107,6 +118,7 @@ async function follow(daemon,socket,line,expectRefusal,run) {
   const expires = daemon.now() + run.retryWindowSeconds*1000
   while (!daemon.signal.aborted) {
     const reply = await daemon.call(socket,line)
+    if (reply === null && daemon.signal.reason === 'timeout') return unresolved
     const result = outcome(reply,pending,expectRefusal,run)
     if (!result.retry) return result
     pending = result.retry
