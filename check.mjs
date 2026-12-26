@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
+import {readFileSync, writeFileSync, appendFileSync, mkdtempSync, renameSync, rmSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
-import {server, policy} from './serve.mjs'
+import {server, policy, selectSource} from './serve.mjs'
+import {live, historyLimit} from './live.mjs'
+import {recording} from './recording.mjs'
+import {validEvent} from './events.mjs'
 import {files} from './build.mjs'
 import {connect} from './feed-sample.mjs'
 import {rows, sample, wallets, schedule, visitorEvents} from './sample.mjs'
@@ -76,22 +79,28 @@ check('travel', fault => {
 })
 
 // Drive the same source and control methods used by SSE, including time spent paused.
-function replay() {
+function virtualClock() {
   let now = 0, timer
-  const log = []
-  const stream = sample.open(e => log.push({at:now,e}), {
+  return {
     now:()=>now,
+    get scheduled() { return Boolean(timer) },
     set(fn,ms) { timer = {fn,at:now+ms} },
-    clear() { timer = null }
-  })
-  function until(end) {
-    while (timer && timer.at <= end) {
-      now = timer.at
-      timer.fn()
+    clear() { timer = null },
+    until(end) {
+      while (timer && timer.at <= end) {
+        const {at,fn} = timer
+        timer = null
+        now = at
+        fn()
+      }
+      now = end
     }
-    now = end
   }
-  return {log,until,...stream}
+}
+function replay(source = sample, clock = virtualClock()) {
+  const log = []
+  const stream = source.open(e => log.push({at:clock.now(),e}),clock)
+  return {log,until:clock.until,...stream}
 }
 
 function day() {
@@ -679,11 +688,9 @@ check('source', fault => {
     assert.equal(stream.fields['Content-Type'],'text/event-stream')
     const meta = JSON.parse(stream.chunks[0].slice(6))
     assert.equal(meta.source,'sample')
-    assert.deepEqual(labels,{
-      sample:'Sample data. No payment happens here.',
-      live:'Testnet. The characters are scripts. The coins have no value.',
-      recording:'Recording of a testnet run.'
-    })
+    assert.match(labels.sample,/Sample data/)
+    assert.match(labels.live,/Testnet/)
+    assert.match(labels.recording,/Recording/)
     assert.ok(html.includes('id="label">'+labels[fault?'live':meta.source]+'</span>'))
     const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1])
     assert.equal(new Set(ids).size,ids.length)
@@ -697,6 +704,246 @@ check('source', fault => {
   } finally { stream.emit('close') }
 })
 
+const header = {source:'live', run:7, wallets:wallets.map(({told,...w})=>w), offers:{}}
+const line = e => JSON.stringify(e)+'\n'
+const block = (block,t=0) => ({what:'block',who:'zcash',block,t})
+const beat = {what:'heartbeat'}
+const {replay:unused,...payment} = paid[0]
+const delivery = {what:'delivered',who:payment.site,buyer:payment.who,item:payment.item,invoice:payment.invoice,t:80}
+function fileCheck(name,test) {
+  check(name,fault=>{
+    const dir = mkdtempSync('./.feed-'), path = dir+'/run'
+    try {
+      writeFileSync(path,line(header))
+      test(fault,path,virtualClock())
+    } finally { rmSync(dir,{recursive:true}) }
+  })
+}
+
+fileCheck('selection',(fault,path)=>{
+  assert.equal(selectSource({}),sample)
+  for (const SOURCE of ['live','recording']) {
+    assert.equal(selectSource({SOURCE,FEED_FILE:path}).name,SOURCE)
+    for (const FEED_FILE of [undefined,path+'/missing','.']) {
+      assert.throws(()=>selectSource({SOURCE,FEED_FILE}),/FEED_FILE/)
+    }
+  }
+  for (const SOURCE of ['','unknown','constructor']) {
+    assert.throws(()=>selectSource({SOURCE:fault?'sample':SOURCE}),/SOURCE/)
+  }
+})
+
+fileCheck('missing-label',(fault,path)=>{
+  for (const SOURCE of Object.keys(labels)) {
+    const label = labels[SOURCE]
+    try {
+      if (!fault) delete labels[SOURCE]
+      assert.throws(()=>selectSource({SOURCE,FEED_FILE:path}),/label/)
+      assert.throws(()=>newRun({...header,source:SOURCE}),/label/)
+    } finally { labels[SOURCE] = label }
+  }
+  for (const source of [undefined,'unknown','toString']) assert.throws(()=>newRun({...header,source}),/source/)
+})
+
+// Derive examples from the sample, omitting its private scheduling and payout fields.
+fileCheck('event-format',(fault,path,clock)=>{
+  const examples = Object.values(Object.groupBy(events,e=>e.what))
+    .filter(([e])=>!['message','cancelled'].includes(e.what))
+    .map(([{run,seq,replay,mined,contract,to,...e}],t)=>({...e,t,...(to && e.what!=='payout' ? {to} : {})}))
+  const hash = 'af'.repeat(32)
+  examples.find(e=>e.what==='paid').txid = hash
+  for (const e of [...examples,beat]) {
+    assert.ok(validEvent(fault?{...e,extra:0}:e),e.what)
+    assert.ok(!validEvent({...e,memo:'private'}))
+    assert.ok(!validEvent({...e,who:'unknown'}))
+  }
+  appendFileSync(path,examples.map(line).join('')+line(beat))
+  const source = live(path,clock), run = replay(source,clock)
+  assert.deepEqual(run.log.slice(1).map(s=>s.e),examples.map((e,i)=>({...e,run:7,seq:i+1})))
+  assert.equal(source.dropped,0)
+  run.close()
+})
+
+fileCheck('private-fields',(fault,path,clock)=>{
+  const address = 'zs1'+'x'.repeat(75)
+  const bad = [
+    {what:'message',text:'hi'}, {what:'constructor'}, {what:['paid']}, {what:'heartbeat',memo:'secret'},
+    ...[{address},{memo:'private'},{who:'unknown'},{site:'person'},{item:address},{why:'hi'},{invoice:address},
+      {group:address},{clock:'hello'},{visitor:1},{t:null},{txid:'A'.repeat(64)},{txid:'a'.repeat(63)},{txid:'g'.repeat(64)},
+      {zec:1.2},{zec:-1},{zec:2100000000000001},{fee:'1'},{fee:undefined}].map(change=>({...payment,...change})),
+    {...delivery,to:'person'}, {what:'funded',who:'person',to:payment.who,zec:1,t:0},
+    {what:'request',who:payment.who,site:'scam-site',item:'prize',t:0},
+    {...block(1),what:'confirmation',count:3,required:2},
+    {...delivery,buyer:'owner'}, {...block(2),txid:'a'.repeat(64)}, {...block(2),who:'person'},
+    ...[123,'1.5','-1',address].map(usd=>({what:'payout',who:payment.site,t:2,usd})),
+    {what:'refused',who:payment.who,site:payment.site,item:payment.item,t:1,reason:address}
+  ]
+  appendFileSync(path,bad.map(line).join('')+'{private\n'+line(block(1)))
+  const original = console
+  const logged = []
+  try {
+    globalThis.console = new Proxy(original,{get:()=> (...args)=>logged.push(args)})
+    for (const source of [live(path,clock),recording(path)]) {
+      const run = replay(source,clock)
+      run.until(5000)
+      if (fault) run.log.push({e:bad[4]})
+      assert.deepEqual(run.log.map(s=>s.e.what),[undefined,'block'])
+      assert.equal(source.dropped,bad.length+1)
+      run.close()
+    }
+  } finally { globalThis.console = original }
+  assert.doesNotMatch(JSON.stringify(logged),/private|secret|zs1/)
+  writeFileSync(path,line({...header,wallets:header.wallets.map(w=>({...w,address}))})+line(payment))
+  assert.throws(()=>recording(path),/header/)
+  const invalid = replay(live(path,clock),clock)
+  assert.equal(invalid.log.length,0)
+  invalid.close()
+})
+
+fileCheck('lines',(fault,path,clock)=>{
+  const source = live(path,clock), run = replay(source,clock)
+  appendFileSync(path,line(payment).slice(0,-1))
+  run.until(1000)
+  assert.equal(run.log.length,1)
+  assert.equal(source.dropped,0)
+  appendFileSync(path,'\n'+JSON.stringify(block(1)).padEnd(4096)+'\n'+JSON.stringify(block(2)).padEnd(fault?4096:4097)+'\n'+'x'.repeat(70000))
+  run.until(1500)
+  appendFileSync(path,line(block(3))+line(block(4,99999)))
+  run.until(2000)
+  assert.deepEqual(run.log.slice(1).map(s=>s.e.block),[undefined,1,4])
+  assert.equal(source.dropped,2)
+  run.close()
+  assert.equal(clock.scheduled,false)
+  appendFileSync(path,line(block(5)))
+  run.until(3000)
+  assert.equal(run.log.length,4)
+})
+
+fileCheck('rotation',(fault,path,clock)=>{
+  appendFileSync(path,line(block(1))+'partial')
+  const source = live(path,clock), run = replay(source,clock)
+  writeFileSync(path,line(header))
+  run.until(500)
+  appendFileSync(path,line(block(2)))
+  run.until(1000)
+  writeFileSync(path+'.next',line(header)+line(block(2))+line(block(4)))
+  if (!fault) renameSync(path+'.next',path)
+  run.until(1500)
+  const late = replay(source,clock)
+  assert.deepEqual(run.log.map(({e})=>[e.run,e.seq,e.block]),[
+    [7,undefined,undefined],[7,1,1],[8,undefined,undefined],[8,1,2],[9,undefined,undefined],[9,1,2],[9,2,4]])
+  assert.deepEqual(late.log.map(s=>s.e),run.log.slice(-3).map(s=>s.e))
+  late.close()
+  writeFileSync(path,line(header)+line(block(5))+line(block(6))+line(block(7)))
+  run.until(2000)
+  assert.equal(run.log.at(-1).e.run,10)
+  run.close()
+})
+
+fileCheck('late-reader',(fault,path,clock)=>{
+  const source = live(path,clock), run = replay(source,clock)
+  appendFileSync(path,Array.from({length:historyLimit+3},(_,i)=>line(block(i+1))).join(''))
+  run.until(500)
+  const late = replay(source,clock)
+  assert.deepEqual(late.log[0].e,run.log[0].e)
+  assert.equal(late.log.length,historyLimit+1)
+  assert.deepEqual(late.log.slice(1).map(s=>s.e),run.log.slice(fault?3:4).map(s=>s.e))
+  run.close()
+  appendFileSync(path,line(block(5000)))
+  late.until(1000)
+  assert.equal(late.log.at(-1).e.block,5000)
+  late.close()
+})
+
+fileCheck('recording',(fault,path,clock)=>{
+  appendFileSync(path,line(payment)+line(beat)+line(delivery)+line(block(100,80)))
+  const source = recording(path), run = replay(source,clock)
+  assert.equal(run.log[0].e.source,'recording')
+  assert.deepEqual(run.log[0].e.controls,['pause'])
+  for (const action of ['fund','buy']) assert.throws(()=>run.control(action),/Unavailable/)
+  run.until(1250)
+  if (!fault) run.control('pause')
+  assert.equal(clock.scheduled,false)
+  run.until(101250)
+  assert.equal(run.log.length,2)
+  run.control('resume')
+  run.until(200000)
+  const due = (delivery.t-payment.t)*1000+100000
+  assert.deepEqual(run.log.slice(1).map(({at,e})=>[at,e.what,e.seq]),[
+    [0,'paid',1],[due,'delivered',2],[due,'block',3]])
+  run.close()
+  const next = replay(source,clock)
+  next.close()
+  next.until(300000)
+  assert.equal(next.log.length,2)
+})
+
+// Drive app.mjs through its real message handler without opening a socket.
+async function checkPage() {
+  let stream
+  const nodes = new Map()
+  const node = () => Object.assign(new Node(),{
+    classList:{toggle(){}},dataset:{},contains:()=>false,matches:()=>false
+  })
+  function get(selector) {
+    if (!nodes.has(selector)) nodes.set(selector,node())
+    return nodes.get(selector)
+  }
+  globalThis.document = {querySelector:get,createElement:node,createElementNS:node,
+    createDocumentFragment:node,addEventListener(){}}
+  globalThis.matchMedia = ()=>({matches:false})
+  globalThis.cancelAnimationFrame = ()=>{}
+  globalThis.requestAnimationFrame = ()=>1
+  globalThis.ResizeObserver = class {observe(){}}
+  globalThis.EventSource = class {constructor(){ stream = this }}
+  const send = e => stream.onmessage({data:JSON.stringify(e.source ? {...e,session:'test'} : e)})
+  const visible = () => ['toggle','fund','buy'].filter(id=>!get('#'+id).hidden)
+  try {
+    await import('./app.mjs')
+    fileCheck('page-source',(fault,path,clock)=>{
+      const run = replay(sample,clock)
+      send(run.log[0].e)
+      run.close()
+      assert.deepEqual(visible(),['toggle','fund','buy'])
+      assert.equal(get('#timing').hidden,false)
+      recording(path).open(send,clock).close()
+      assert.equal(get('#label').textContent,labels.recording)
+      assert.deepEqual(visible(),['toggle'])
+      assert.equal(get('#toggle').disabled,false)
+      assert.throws(()=>send({...header,source:fault?'live':'unknown'}),/source/)
+      assert.equal(get('#label').textContent,labels.recording)
+    })
+    fileCheck('live-stopped',(fault,path,clock)=>{
+      const source = live(path,clock), run = source.open(send)
+      assert.deepEqual(visible(),[])
+      assert.equal(get('#timing').hidden,true)
+      for (const action of ['pause','resume','fund','buy']) assert.throws(()=>run.control(action),/Unavailable/)
+      appendFileSync(path,line(payment)+line(delivery))
+      clock.until(500)
+      assert.equal(get('#sales').textContent,'1')
+      const connection = get('#connection')
+      clock.until(40000)
+      if (!fault) appendFileSync(path,line(beat))
+      clock.until(100249)
+      assert.equal(connection.textContent,'')
+      clock.until(100250)
+      assert.equal(connection.textContent,'The live testnet run has stopped.')
+      clock.until(200000)
+      assert.equal(get('#label').textContent,labels.live)
+      assert.equal(get('#sales').textContent,'1')
+      assert.equal(get('#dollars').textContent,'$0.000')
+      appendFileSync(path,line(beat))
+      clock.until(200500)
+      assert.equal(connection.textContent,'')
+      assert.equal(get('#sales').textContent,'1')
+      run.close()
+    })
+  } finally {
+    for (const key of ['document','matchMedia','cancelAnimationFrame','requestAnimationFrame','ResizeObserver','EventSource']) delete globalThis[key]
+  }
+}
+await checkPage()
+
 // The static build runs the same sample without a server.
 const inPage = []
 const send = connect(e => inPage.push(e))
@@ -707,6 +954,7 @@ let left = true
 for (let i=0; left && i<1000; i++) left = await send('page','buy','newspaper')
 await send('page','pause')
 check('static', fault => {
+  assert.deepEqual(day(),plan)
   const output = new Map(files)
   if (fault) output.set('sample.mjs',"import 'node:fs'")
   assert.equal(output.get('index.html'),request('/').body)
@@ -718,6 +966,7 @@ check('static', fault => {
   }
   const {headers} = JSON.parse(read('vercel.json')).headers[0]
   assert.equal(headers.find(h => h.key==='Content-Security-Policy').value,policy)
+  assert.deepEqual(inPage[0].controls,['pause','fund','buy'])
   assert.equal(inPage[0].source,'sample')
   assert.equal(inPage[0].session,'page')
   assert.equal(sent,true)

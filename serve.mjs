@@ -3,16 +3,27 @@ import {createServer} from 'node:http'
 import {randomUUID} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {defs} from './design/source/city.mjs'
-import {labels} from './model.mjs'
+import {labelFor} from './model.mjs'
 import {sample} from './sample.mjs'
+import {live} from './live.mjs'
+import {recording} from './recording.mjs'
 
 // A source supplies name and open(send) -> {close(), control(action, target)}.
 // Each stream begins with run metadata followed by uniquely sequenced steps.
-const source = sample
+export function selectSource({SOURCE = 'sample', FEED_FILE}) {
+  const sources = {sample:()=>sample, live, recording}
+  if (!Object.hasOwn(sources,SOURCE)) throw Error('Unknown SOURCE. Choose sample, live or recording.')
+  labelFor(SOURCE)
+  return sources[SOURCE](FEED_FILE)
+}
+
+// build.mjs imports the sample assets independently of the server environment.
+const main = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url
+const source = selectSource(main ? process.env : {})
 export const policy = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 const sessions = new Map()
 const read = path => readFileSync(new URL(path, import.meta.url),'utf8')
-const html = read('index.html').replace('<!--objects-->', defs).replace('<!--label-->', labels[source.name])
+const html = read('index.html').replace('<!--objects-->', defs).replace('<!--label-->', labelFor(source.name))
 export const assets = new Map([['/', ['text/html', html]], ...['icon.svg','style.css','app.mjs','feed.mjs','actions.mjs','wallet.mjs','city.mjs','model.mjs'].map(path =>
   ['/'+path, [path.endsWith('svg') ? 'image/svg+xml' : path.endsWith('css') ? 'text/css' : 'text/javascript', read(path)]])])
 
@@ -46,5 +57,5 @@ export const server = createServer((req,res) => {
     res.writeHead(200, {'Content-Type':type+'; charset=utf-8'}).end(body)
   } else res.writeHead(404).end()
 })
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) server.listen(Number(process.env.PORT ?? 3000),'127.0.0.1', () =>
+if (main) server.listen(Number(process.env.PORT ?? 3000),'127.0.0.1', () =>
   console.log('City simulator at http://127.0.0.1:' + server.address().port))

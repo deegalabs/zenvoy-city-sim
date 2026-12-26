@@ -120,7 +120,7 @@ export const sample = {
       seq = 0
       // Keep enough of the sample NoirWallet balance for the recorded payments.
       available = units(summary.person.end) + extra
-      send({source:sample.name, run:++run, wallets, offers})
+      send({source:sample.name, run:++run, wallets, offers, controls:['pause','fund','buy']})
     }
     function tick() {
       clock.clear(timer)
