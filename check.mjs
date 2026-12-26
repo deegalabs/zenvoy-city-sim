@@ -1236,7 +1236,7 @@ await agentCheck('daemon-codes',async ({dir,config,limits,start,calls,lines,cloc
 check('empty-report-warning',fault=>{
   const section = read('README.md').split('run<N>.report.txt')[1]?.split('\n#')[0] ?? ''
   const text = fault ? section.replace('may be paid','was not paid') : section
-  assert.ok(text.includes('An empty report means the runner was killed. Every `request` in the feed without a later `paid` or `refused` may be paid.'))
+  assert.ok(text.includes('An empty report means the runner was killed or could not write it. Every `request` in the feed without a later `paid` or `refused` may be paid.'))
 })
 
 await agentCheck('private-report',async ({start,limits,dir,add,lines,config,until})=>{
