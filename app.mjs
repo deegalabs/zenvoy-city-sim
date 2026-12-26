@@ -1,4 +1,4 @@
-import {agents, names, items, labels, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, el, transactions} from './model.mjs'
+import {agents, names, items, newRun, apply, paymentKey, activityRows, confirmationText, zec, dollars, describe, tone, write, el, transactions} from './model.mjs'
 import {visitorActions} from './actions.mjs'
 import {city} from './city.mjs'
 import {connect} from './feed.mjs'
@@ -166,8 +166,10 @@ function details() {
         bar.value = wallet.used
         bar.setAttribute('aria-label','24-hour limit used')
         note(zec(wallet.used)+' of '+zec(wallet.limit)+', including the maximum fee per purchase.')
-        el(content,'h3','Owner instructions')
-        note(wallet.told)
+        if (wallet.told) {
+          el(content,'h3','Owner instructions')
+          note(wallet.told)
+        }
       }
       el(content,'h3','Received this run')
       rows(state.events.filter(e => e.what==='delivered' && e.buyer===target))
@@ -226,7 +228,35 @@ function progress(e) {
   $('#progress').hidden = false
 }
 function receive(e) {
-  if (e.source) {
+  if (!apply(state,e)) return
+  map.add(e,state.waiting)
+  progress(e)
+  totals()
+  // Leave an inspected payment alone while unrelated events arrive.
+  const view = stack.at(-1)
+  if (view?.payment != null && view.payment !== paymentKey(e)) return
+  recent()
+  details()
+}
+const offers = action => state?.controls.includes(action)
+function controls() {
+  $('#toggle').hidden = !offers('pause')
+  $('#toggle').disabled = !session || !offers('pause')
+  $('#toggle').classList.toggle('paused',paused)
+  write($('#toggle span'),paused?'Resume':'Pause')
+  for (const action of ['fund','buy']) {
+    const button = $('#'+action)
+    button.hidden = !offers(action)
+    button.disabled = button.hidden || !running() || !actions.available()
+  }
+  map.play(running())
+}
+function message(e) {
+  if (!e.what || 'source' in e) {
+    const next = newRun(e)
+    const reconnect = state && e.session !== session
+    session = e.session
+    pending = []
     actions.reset()
     order = undefined
     $('#progress').hidden = true
@@ -234,43 +264,21 @@ function receive(e) {
     back(true)
     if (latest.contains(document.activeElement)) $('#history').focus({preventScroll:true})
     latest.replaceChildren()
-    state = newRun(e)
-    write($('#label'),labels[e.source])
-    $('#timing').hidden = e.source !== 'sample'
-  } else {
-    if (!apply(state,e)) return
-    map.add(e,state.waiting)
-    progress(e)
-    // Leave an inspected payment alone while unrelated events arrive.
-    const view = stack.at(-1)
-    if (view?.payment != null && view.payment !== paymentKey(e)) {
-      totals()
-      return
-    }
-  }
-  totals()
-  recent()
-  details()
-}
-function controls() {
-  $('#toggle').disabled = !session
-  $('#toggle').classList.toggle('paused',paused)
-  write($('#toggle span'),paused?'Resume':'Pause')
-  $('#fund').disabled = $('#buy').disabled = !running() || !actions.available()
-  map.play(running())
-}
-function message(e) {
-  if (e.source && e.session !== session) {
-    const reconnect = Boolean(state)
-    session = e.session
-    pending = []
+    state = next
+    if (!offers('pause')) paused = false
     write($('#connection'),'')
-    receive(e)
+    write($('#label'),state.label)
+    $('#timing').hidden = state.source !== 'sample'
+    totals()
     controls()
-    if (!running()) command('pause')
+    if (offers('pause') && !running()) command('pause')
     if (reconnect) notice('Reconnected. A new run has started.')
-  } else if (running()) receive(e)
-  else pending.push(e)
+  } else if (e.what === 'heartbeat') {
+    write($('#connection'),e.stopped ? 'The live testnet run has stopped.' : '')
+  } else if (session) {
+    if (running() || !offers('pause')) receive(e)
+    else pending.push(e)
+  }
 }
 function lost() {
   session = undefined
@@ -291,7 +299,7 @@ function command(action,target='') {
 function playback() {
   controls()
   if (!session) return
-  command(running()?'resume':'pause')
+  if (offers('pause')) command(running()?'resume':'pause')
   if (running()) {
     for (const e of pending) receive(e)
     pending = []

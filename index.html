@@ -47,9 +47,9 @@
   <h1><svg viewBox="0 0 48 48"><use href="#mark"/></svg>Zenvoy <span>City simulator</span></h1>
   <div class="source"><span id="label"><!--label--></span><strong id="connection" role="status">Connecting…</strong></div>
   <div class="actions">
-    <button id="toggle" disabled><i></i><span>Pause</span></button>
-    <button id="fund" disabled><svg class="icon" viewBox="0 0 24 24"><use href="#plus"/></svg>Fund an agent</button>
-    <button id="buy" class="primary" disabled><svg class="icon" viewBox="0 0 24 24"><use href="#bag"/></svg>Buy</button>
+    <button id="toggle" hidden disabled><i></i><span>Pause</span></button>
+    <button id="fund" hidden disabled><svg class="icon" viewBox="0 0 24 24"><use href="#plus"/></svg>Fund an agent</button>
+    <button id="buy" class="primary" hidden disabled><svg class="icon" viewBox="0 0 24 24"><use href="#bag"/></svg>Buy</button>
   </div>
 </header>
 <main>
@@ -68,7 +68,7 @@
     <div class="floor">
       <svg id="city" fill="none" role="group" aria-label="Select an agent, wallet, shop or the Zcash network to inspect it"></svg>
     </div>
-    <p id="timing">Waiting time between purchases is shortened. Network time is not.</p>
+    <p id="timing" hidden>Waiting time between purchases is shortened. Network time is not.</p>
     <a id="x" aria-label="@Zenvoy402 on X" href="https://x.com/Zenvoy402" target="_blank" rel="noopener noreferrer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg>@Zenvoy402</a>
     <div class="stats">
       <div class="run">Run<strong id="run">1</strong></div>

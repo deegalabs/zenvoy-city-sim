@@ -11,7 +11,7 @@ the page always names its source (sample data, live testnet or a recording). The
 
 Run `node serve.mjs` and open [the simulator](http://127.0.0.1:3000/). Set `PORT` to change the port. There is nothing to install.
 
-Each connection gets its own sample run. Pausing or hiding the page freezes that replay. Reconnecting starts a fresh run. Only gaps between purchases are shortened. Within an invoice the source preserves the recorded intervals, including the time between instalments. Request and wallet steps precede the recorded decision. Delivery and payout come from separate records.
+With the default sample source, each connection gets its own run. Pausing or hiding the page freezes that replay. Reconnecting starts a fresh run. Only gaps between purchases are shortened. Within an invoice the source preserves the recorded intervals, including the time between instalments. Request and wallet steps precede the recorded decision. Delivery and payout come from separate records.
 
 The sample starts a new purchase every 10 seconds. Blocks arrive every 25 seconds. A full payment enters the first block at least 20 seconds after it was sent. The shop receives its payout on the third confirmation. `data/sim.py` records the replay times and supplies the network parameters for visitor purchases. Regenerate both sample files with `(cd data && python3 sim.py)`.
 
@@ -35,15 +35,23 @@ For Buy, `checkout()` in `actions.mjs` shows a five-minute sample summary. A liv
 
 Run `node check.mjs`. Each check also runs against a deliberate fault. To see an individual failure, run `node check.mjs --break overlap` or substitute any check name printed by the suite. The timing checks use a virtual clock.
 
-## Source interface
+## Event sources
 
-`serve.mjs` streams JSON in SSE data frames at `GET /events`. Replace the selected source there to supply a different feed. A source has a `name` and an `open(send)` method returning `close()` and `control(action, target)`.
+**No live run exists yet.** The agent and shop scripts that will write the feed are still to come.
 
-Send run metadata first, with `source`, `run` and the opening `wallets`. Then send steps as in `sample.mjs`. Each step has a run number and a sequence number that stays the same on retries. Steps share an invoice or a local grouping key. Neither is a transaction ID. ZEC amounts are integer zatoshis and test dollar amounts are decimal strings in units of 10^-18.
+- `SOURCE=sample` is the default for `node serve.mjs` and the only static build. It offers pause, fund and buy.
+- `SOURCE=live FEED_FILE=run.jsonl node serve.mjs` follows appends without controls. New readers get up to the last 1,000 steps. Shrinking or replacing the file starts a new run. After 60 seconds without a valid line the page keeps its state and shows a stopped notice until the next valid line.
+- `SOURCE=recording FEED_FILE=run.jsonl node serve.mjs` replays a saved run once per connection, with pause and resume. It preserves the gaps between recorded times.
 
-Every source, including a live feed, sends the following steps in order with `who: 'zcash'` in addition to `run` and `seq`.
+Both file sources require a readable UTF-8 JSON Lines file. End each line with a newline and keep it within 4,096 bytes. The first line needs a positive `run` number and a `wallets` array with one entry per agent and one for `person`. Each entry has `name`, `balance` and optional `limit` and `maxFee` in integer zatoshis. The source supplies the page's `source`, `offers`, `controls` and step sequence numbers.
 
-- `{what:'block', block}` pulses the network once per block, even when no payments advance.
-- `{what:'confirmation', block, invoice, count, required}` gives the new depth for one payment on that block. Use `group` in place of `invoice` for a local purchase. Send the final confirmation before the corresponding payout. The page takes all block and confirmation timing from the stream.
+Each later line is an event with `what`, `who` and integer time `t` in seconds. Live draws events on arrival. A standalone `{"what":"heartbeat"}` keeps the feed alive without drawing anything. [events.mjs](events.mjs) defines the allowed fields and values. For example, a block and a confirmation can share a timestamp.
+
+```jsonl
+{"what":"block","who":"zcash","block":42,"t":120}
+{"what":"confirmation","who":"zcash","block":42,"invoice":"newspaper-1","count":1,"required":3,"t":120}
+```
+
+Use a shop name followed by a dash and digits for `invoice`, or a local `group`. Send the final confirmation before the payout. Payout `usd` is a decimal digit string in units of 10^-18. Only `paid` may include a `txid` of 64 lowercase hex digits. Invalid lines are counted and discarded without logging their contents.
 
 Private while in development. No licence has been chosen.

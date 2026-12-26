@@ -4,6 +4,12 @@ export const labels = {
   live: 'Testnet. The characters are scripts. The coins have no value.',
   recording: 'Recording of a testnet run.'
 }
+export function labelFor(source) {
+  if (typeof source !== 'string' || !Object.hasOwn(labels,source) || !labels[source]?.trim()) {
+    throw Error('Unknown source or missing label')
+  }
+  return labels[source]
+}
 export const agents = ['news-agent', 'data-agent', 'support-agent']
 export const shops = ['newspaper', 'data-shop', 'translator']
 export const names = {
@@ -24,10 +30,11 @@ export function dollars(n) {
   return '$' + s.slice(0,-18) + '.' + s.slice(-18).replace(/0{1,15}$/, '')
 }
 
-export function newRun({run, source, wallets, offers}) {
+export function newRun({run, source, wallets, offers, controls = []}) {
+  const label = labelFor(source)
   const buyers = Object.fromEntries(wallets.map(w => [w.name, {...w, used: 0, ledger: []}]))
   const stores = Object.fromEntries(shops.map(k => [k, {sales: 0, zec: 0, usd: 0n}]))
-  return {run, source, offers, buyers, stores, events: [], payments: new Map(), seen: new Set(),
+  return {run, source, label, controls, offers, buyers, stores, events: [], payments: new Map(), seen: new Set(),
     waiting: new Map(), block: null,
     sales: 0, zec: 0, usd: 0n, refusals: 0, time: 0}
 }
