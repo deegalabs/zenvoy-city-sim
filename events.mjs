@@ -12,6 +12,7 @@ const boolean = value => typeof value === 'boolean'
 const people = [...agents,'person']
 const buyer = oneOf(people), agent = oneOf(agents), shop = oneOf(shops)
 const item = oneOf(Object.keys(items))
+export const validTxid = matches(/^[0-9a-f]{64}$/)
 const invoice = matches(new RegExp('^(' + shops.join('|') + ')-[0-9]{1,12}$'))
 const local = matches(/^visitor-[0-9]{1,12}$/)
 const group = value => integer(value) || invoice(value) || local(value)
@@ -38,7 +39,7 @@ const purchase = {...order, who:buyer, site:shop, item}
 const network = {...time, who:oneOf(['zcash']), block:positive}
 const visitor = optional(boolean)
 const fields = {
-  paid: {...purchase, zec:amount, fee:amount, why, visitor, txid:optional(matches(/^[0-9a-f]{64}$/))},
+  paid: {...purchase, zec:amount, fee:optional(amount), why, visitor, txid:optional(validTxid)},
   delivered: {...order, who:shop, item, buyer, to:optional(buyer), visitor},
   refused: {...order, who:agent, site:requestedSite, item, reason:oneOf(Object.keys(rules)), why},
   payout: {...order, who:shop, usd:matches(/^(0|[1-9][0-9]{0,35})$/), visitor},

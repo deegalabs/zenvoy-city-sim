@@ -51,8 +51,8 @@ export function apply(state, e) {
   if (e.what === 'block') state.block = e.block
   const buyer = state.buyers[e.who]
   if (e.what === 'paid') {
-    buyer.balance -= e.zec + e.fee
-    buyer.ledger.push({t: e.t, cost: e.zec + (buyer.maxFee ?? e.fee)})
+    buyer.balance -= e.zec + (e.fee ?? 0)
+    buyer.ledger.push({t: e.t, cost: e.zec + (buyer.maxFee ?? e.fee ?? 0)})
     state.stores[e.site].zec += e.zec
     state.zec += e.zec
   }

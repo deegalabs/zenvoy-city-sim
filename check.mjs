@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
-import {readFileSync, writeFileSync, appendFileSync, mkdtempSync, renameSync, rmSync} from 'node:fs'
+import {statSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdtempSync, renameSync, rmSync} from 'node:fs'
 import {EventEmitter} from 'node:events'
 import {server, policy, selectSource} from './serve.mjs'
 import {live, historyLimit} from './live.mjs'
 import {recording} from './recording.mjs'
 import {validEvent} from './events.mjs'
+import {feedWriter} from './feed-writer.mjs'
+import {runAgents} from './run.mjs'
 import {files} from './build.mjs'
 import {connect} from './feed-sample.mjs'
 import {rows, sample, wallets, schedule, visitorEvents} from './sample.mjs'
-import {newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops, names, activityRows} from './model.mjs'
+import {agents, newRun, apply, advance, piece, labels, describe, write, transactions, paymentKey, items, shops, names, activityRows} from './model.mjs'
 import {visitorActions} from './actions.mjs'
 import {city, layout} from './city.mjs'
 
@@ -80,18 +82,24 @@ check('travel', fault => {
 
 // Drive the same source and control methods used by SSE, including time spent paused.
 function virtualClock() {
-  let now = 0, timer
+  let now = 0
+  const timers = new Set()
   return {
     now:()=>now,
-    get scheduled() { return Boolean(timer) },
-    set(fn,ms) { timer = {fn,at:now+ms} },
-    clear() { timer = null },
+    get scheduled() { return timers.size > 0 },
+    set(fn,ms) {
+      const timer = {fn,at:now+ms}
+      timers.add(timer)
+      return timer
+    },
+    clear(timer) { timers.delete(timer) },
     until(end) {
-      while (timer && timer.at <= end) {
-        const {at,fn} = timer
-        timer = null
-        now = at
-        fn()
+      while (timers.size) {
+        const timer = [...timers].sort((a,b)=>a.at-b.at)[0]
+        if (timer.at > end) break
+        timers.delete(timer)
+        now = timer.at
+        timer.fn()
       }
       now = end
     }
@@ -443,9 +451,15 @@ check('delivery', fault => {
 })
 
 // Drive the real dialog controls and sample stream without opening a socket.
-async function checkAction(name, test) {
+async function checkAsync(name, run) {
   checks.add(name)
-  async function run(fault) {
+  await run(name===broken)
+  await assert.rejects(run(true),assert.AssertionError,'Missed fault in '+name)
+  console.log('PASS',name,'(fault caught)')
+}
+
+function checkAction(name, test) {
+  return checkAsync(name,async fault=>{
     const stream = replay()
     const state = newRun(stream.log[0].e)
     const dialog = Object.assign(new Node(), {
@@ -496,10 +510,7 @@ async function checkAction(name, test) {
       stream.close()
       for (const key of ['document','window','matchMedia']) delete globalThis[key]
     }
-  }
-  await run(name===broken)
-  await assert.rejects(run(true),assert.AssertionError,'Missed fault in '+name)
-  console.log('PASS',name,'(fault caught)')
+  })
 }
 
 await checkAction('approval',async ({actions,button,stream,start,visitor,dialog},fault)=>{
@@ -770,7 +781,7 @@ fileCheck('private-fields',(fault,path,clock)=>{
     {what:'message',text:'hi'}, {what:'constructor'}, {what:['paid']}, {what:'heartbeat',memo:'secret'},
     ...[{address},{memo:'private'},{who:'unknown'},{site:'person'},{item:address},{why:'hi'},{invoice:address},
       {group:address},{clock:'hello'},{visitor:1},{t:null},{txid:'A'.repeat(64)},{txid:'a'.repeat(63)},{txid:'g'.repeat(64)},
-      {zec:1.2},{zec:-1},{zec:2100000000000001},{fee:'1'},{fee:undefined}].map(change=>({...payment,...change})),
+      {zec:1.2},{zec:-1},{zec:2100000000000001},{fee:'1'},{fee:null}].map(change=>({...payment,...change})),
     {...delivery,to:'person'}, {what:'funded',who:'person',to:payment.who,zec:1,t:0},
     {what:'request',who:payment.who,site:'scam-site',item:'prize',t:0},
     {...block(1),what:'confirmation',count:3,required:2},
@@ -876,6 +887,423 @@ fileCheck('recording',(fault,path,clock)=>{
   next.close()
   next.until(300000)
   assert.equal(next.log.length,2)
+})
+
+fileCheck('feed-writer',(fault,path)=>{
+  const output = path+'.new'
+  assert.throws(()=>feedWriter(path,header),/new file/)
+  assert.throws(()=>feedWriter(output,{...header,memo:'private'}),/^Error: Invalid feed entry$/)
+  const writer = feedWriter(output,header)
+  try {
+    writer.append(beat)
+    assert.throws(()=>writer.append(fault?beat:{...beat,memo:'private'}),/^Error: Invalid feed entry$/)
+    assert.equal(statSync(output).mode & 0o777,0o600)
+    assert.equal(readFileSync(output,'utf8'),line(header)+line(beat))
+  } finally { writer.close() }
+})
+
+const readyStatus = {network:'testnet',paused:false,synced:true,spendable_notes:2}
+const txid = 'ab'.repeat(32)
+const success = (amount_zats=7,id=txid)=>({ok:true,result:{status:200,payment:{amount_zats,txid:id}}})
+const denial = (code,extra)=>({ok:false,error:{code,...extra}})
+const free = {ok:true,result:{payment:null}}
+const purchaseUrl = call=>JSON.parse(call.request).params.url
+const pending = denial('not_accepted',{txid,retryable:true})
+const flush = ()=>new Promise(resolve=>setImmediate(resolve))
+
+function agentCheck(name,test) {
+  return checkAsync(name,async fault=>{
+    const dir = mkdtempSync('./.agents-test-'), file = dir+'/settings', feed = dir+'/feed'
+    const clock = virtualClock(), signals = new EventEmitter()
+    const lines = [], calls = [], statuses = []
+    const plans = Object.fromEntries(agents.map(who=>[who,{socket:dir+'/'+who,purchases:[]}]))
+    const limits = {zats:100,purchases:10,minutes:3}
+    const config = {network:'testnet',run:7,wallets:header.wallets,feed,agents:plans,limits,
+      maxFeeZats:2,pauseSeconds:1,retryWindowSeconds:100}
+    function add(i,change={}) {
+      const plan = plans[agents[i]]
+      plan.purchases.push({site:shops[i],item:'article',maxZats:10,
+        url:'https://private.invalid/'+i+'/'+plan.purchases.length,...change})
+    }
+    add(0)
+    function start(shop, status=()=>readyStatus) {
+      writeFileSync(file,JSON.stringify(config))
+      function transport(socket,request,answer) {
+        const {method} = JSON.parse(request)
+        const send = value=>answer(typeof value === 'string' ? value : JSON.stringify(value))
+        if (method === 'status') {
+          statuses.push(socket)
+          return send({ok:true,result:status(socket)})
+        }
+        calls.push({socket,request,at:clock.now()})
+        return shop(send,calls.length)
+      }
+      return runAgents(file,{clock,signals,transport,print:text=>lines.push(text)})
+    }
+    const rows = ()=>readFileSync(feed,'utf8').trimEnd().split('\n').map(s=>JSON.parse(s))
+    const steps = ()=>rows().slice(1).filter(e=>e.what!=='heartbeat')
+    const until = async t=>{ clock.until(t); await flush() }
+    try {
+      await test({add,config,limits,plans,clock,signals,lines,calls,statuses,start,steps,rows,feed,until},fault)
+      assert.equal(clock.scheduled,false)
+      assert.equal(signals.listenerCount('SIGINT')+signals.listenerCount('SIGTERM'),0)
+    } finally { rmSync(dir,{recursive:true}) }
+  })
+}
+
+await agentCheck('run-total',async ({add,limits,start,calls,steps,until,lines},fault)=>{
+  add(1)
+  add(2)
+  limits.zats = fault ? 45 : 44
+  const replies = []
+  const done = start(send=>{ replies.push(send) })
+  await flush()
+  assert.equal(new Set(calls.map(c=>c.socket)).size,3)
+  replies[0](success())
+  await flush()
+  await until(1000)
+  // 9 spent and two reservations of 12 leave only 11 for another order.
+  assert.equal(calls.length,3)
+  replies[1](success(10,'bc'.repeat(32)))
+  replies[2](success(10,'cd'.repeat(32)))
+  const counts = await done
+  assert.deepEqual([counts.zats,counts.counted],[27,33])
+  assert.match(lines.at(-1),/zats=27 counted=33$/)
+  assert.equal(steps().filter(e=>e.what==='paid').length,3)
+})
+
+await agentCheck('continuous',async ({add,plans,config,limits,start,until,calls,feed,clock},fault)=>{
+  const url = 'https://private.invalid/report?edition=a%20b'
+  plans[agents[0]].purchases[0].url = url
+  for (let i=0;i<3;i++) add(i,{url})
+  config.pauseSeconds = 30
+  Object.assign(limits,{minutes:60,purchases:500,zats:5000})
+  const shop = (send,n)=>send(success(7,n.toString(16).padStart(64,'0')))
+  const done = start(shop)
+  await flush()
+  for (let t=30000;t<=3600000;t+=30000) await until(t)
+  const counts = await done
+  assert.equal(clock.now(),3600000)
+  assert.deepEqual([counts.purchases,counts.zats,counts.counted],[360,2520,3240])
+  for (const plan of Object.values(plans)) {
+    const times = calls.filter(c=>c.socket===plan.socket).map(c=>c.at)
+    assert.deepEqual(times,Array.from({length:120},(_,i)=>i*30000))
+  }
+  config.feed = feed+'.next'
+  if (!fault) config.run++
+  limits.purchases = 3
+  await start(shop)
+  const urls = calls.map(purchaseUrl)
+  assert.ok(urls.every(target=>target.startsWith(url+'&')))
+  assert.equal(new Set(urls).size,363)
+})
+
+await agentCheck('stop-payment',async ({add,start,signals,until,calls,steps},fault)=>{
+  add(0)
+  const done = start((send,n)=>send(n===1?pending:success(7,n===2?txid:'ba'.repeat(32))))
+  await flush()
+  if (!fault) signals.emit('SIGINT')
+  await until(1000)
+  await until(2000)
+  assert.equal(calls.length,2)
+  assert.equal((await done).purchases,1)
+  assert.deepEqual(steps().map(e=>e.what),['request','paid','delivered'])
+})
+
+await agentCheck('run-deadline',async ({start,until,lines,rows,limits,add,calls},fault)=>{
+  add(0)
+  limits.minutes = 1
+  const done = start(()=>{})
+  await flush()
+  await until(60000)
+  assert.equal(lines.length,1)
+  assert.equal(rows().filter(e=>e.what==='heartbeat').length,3)
+  await until(120000)
+  const counts = await done
+  if (fault) counts.unknown = 0
+  assert.equal(counts.unknown,1)
+  assert.equal(calls.length,1)
+  assert.equal(lines.length,3)
+})
+
+await agentCheck('lost-answer',async ({add,limits,start,until,calls,steps,plans},fault)=>{
+  add(1)
+  limits.zats = 33
+  const lost = plans[agents[0]].socket
+  const done = start((send,n)=>{
+    if (calls.at(-1).socket===lost) send(fault && n===1 ? pending : undefined)
+    else send(success(7,String(n).padStart(64,'0')))
+  })
+  await flush()
+  await until(1000)
+  await until(2000)
+  assert.equal(calls.filter(c=>c.socket===lost).length,1)
+  assert.equal(calls.length,3)
+  const counts = await done
+  assert.deepEqual([counts.unknown,counts.purchases,counts.zats,counts.counted],[1,3,14,30])
+  assert.equal(steps().filter(e=>e.what==='paid').length,2)
+})
+
+await agentCheck('unknown-outcome',async ({add,start,until,calls,steps},fault)=>{
+  add(1)
+  add(2)
+  const answers = ['{', {ok:true,result:{}}, denial(fault?'busy':'payment_failed',{retryable:true})]
+  const done = start((send,n)=>send(answers[n-1]))
+  await flush()
+  await until(1000)
+  assert.equal(calls.length,3)
+  const counts = await done
+  assert.deepEqual([counts.unknown,counts.counted],[3,36])
+  assert.ok(steps().every(e=>e.what==='request'))
+})
+
+await agentCheck('uncertain-code',async ({add,start,until,calls},fault)=>{
+  add(1)
+  add(2)
+  const codes = ['fetch_failed','new_code',fault?'unavailable':'not_accepted']
+  const done = start((send,n)=>send(denial(codes[n-1],{retryable:true})))
+  await flush()
+  await until(1000)
+  assert.equal(calls.length,3)
+  const counts = await done
+  assert.deepEqual([counts.unknown,counts.counted],[3,36])
+})
+
+await agentCheck('answer-timeout',async ({start,until,calls,limits},fault)=>{
+  limits.minutes = 21
+  const done = start(send=>{ if (fault) send(free) })
+  await flush()
+  await until(1200000)
+  await until(1201000)
+  assert.equal(calls.length,1)
+  assert.equal((await done).unknown,1)
+})
+
+await agentCheck('retry-window',async ({config,start,until,calls,lines},fault)=>{
+  config.retryWindowSeconds = fault ? 20 : 6
+  let first
+  const done = start((send,n)=>{
+    if (n===1) first = send
+    else send(pending)
+  })
+  await flush()
+  await until(5000)
+  first(pending)
+  await flush()
+  await until(6000)
+  await until(8000)
+  await until(12000)
+  assert.deepEqual(calls.map(c=>c.at),[0,6000,8000])
+  const counts = await done
+  assert.deepEqual([counts.unknown,counts.unresolved,counts.counted],[0,1,12])
+  assert.match(lines.at(-1),/unresolved=1/)
+})
+
+await agentCheck('late-retry',async ({config,add,limits,start,until,calls,plans},fault)=>{
+  add(1)
+  config.retryWindowSeconds = 5
+  config.pauseSeconds = 6
+  limits.purchases = 3
+  const done = start((send,n)=>send(n===1 ? pending : denial('paused')))
+  await flush()
+  // The one-second timer fires, but the agent resumes after the deadline.
+  if (fault) await until(1000)
+  await until(6000)
+  const counts = await done
+  assert.deepEqual(calls.map(c=>c.socket),[plans[agents[0]].socket,plans[agents[1]].socket,plans[agents[1]].socket])
+  assert.deepEqual([counts.unresolved,counts.refusals,counts.counted],[1,2,12])
+})
+
+await agentCheck('pending-outcome',async ({start,add,until,calls},fault)=>{
+  add(1)
+  add(2)
+  const errors = ['not_accepted','payment_failed','fetch_failed']
+  const answers = errors.map((code,i)=>denial(code,{txid:String(i).repeat(64),retryable:true}))
+  answers.push(undefined,denial('busy'),fault ? success(7,'2'.repeat(64)) : free)
+  const done = start((send,n)=>send(answers[n-1]))
+  await flush()
+  await until(1000)
+  await until(3000)
+  assert.equal(calls.length,6)
+  const counts = await done
+  assert.deepEqual([counts.unknown,counts.unresolved,counts.counted],[1,2,36])
+  assert.deepEqual(calls.slice(0,3).map(purchaseUrl),calls.slice(3).map(purchaseUrl))
+})
+
+await agentCheck('changed-txid',async ({start,clock,steps,limits},fault)=>{
+  limits.purchases = 1
+  const done = start((send,n)=>send(n===1?pending:success(7,fault?txid:'cd'.repeat(32))))
+  await flush()
+  clock.until(1000)
+  await assert.rejects(done,/transaction id/)
+  assert.ok(!steps().some(e=>e.what==='paid'))
+})
+
+await agentCheck('null-payment',async ({add,limits,start,steps,until,lines},fault)=>{
+  add(0,{expectRefusal:true})
+  limits.purchases = 2
+  limits.zats = 12
+  const done = start((send,n)=>send(fault && n===1 ? success() : free))
+  await flush()
+  await until(1000)
+  const counts = await done
+  assert.equal(counts.purchases,2)
+  assert.equal(counts.unpaid,1)
+  assert.match(lines.at(-1),/unpaid=1/)
+  assert.equal(counts.counted,0)
+  assert.deepEqual(steps().map(e=>e.what),['request','request'])
+})
+
+await agentCheck('pending-payment',async ({start,until,calls,steps,limits},fault)=>{
+  limits.purchases = 1
+  const done = start((send,n)=>send(n<3?pending:success()))
+  await flush()
+  assert.deepEqual(steps().map(e=>e.what),['request'])
+  await until(1000)
+  await until(3000)
+  assert.deepEqual(calls.map(c=>c.at),[0,1000,3000])
+  assert.equal(new Set(calls.map(c=>c.request)).size,1)
+  const counts = await done
+  if (fault) counts.zats += 7
+  assert.equal(counts.zats,7)
+  assert.deepEqual(steps().map(e=>e.what),['request','paid','delivered'])
+})
+
+await agentCheck('payment-drain',async ({start,signals,until,steps,lines,clock},fault)=>{
+  const done = assert.rejects(start(send=>send(pending)),/still pending/)
+  await flush()
+  signals.emit('SIGTERM')
+  await until(59999)
+  assert.ok(clock.scheduled)
+  await until(60000)
+  assert.equal(clock.scheduled,false)
+  await done
+  assert.deepEqual(steps().map(e=>e.what),['request'])
+  if (fault) lines.push('zats=10')
+  assert.match(lines.at(-1),/zats=0 counted=12$/)
+})
+
+await agentCheck('repeated-txid',async ({limits,start,steps,clock},fault)=>{
+  limits.purchases = 2
+  const done = start((send,n)=>send(success(7,fault && n===2?'cd'.repeat(32):txid)))
+  await flush()
+  clock.until(1000)
+  await assert.rejects(done,/already counted/)
+  assert.equal(steps().filter(e=>e.what==='paid').length,1)
+})
+
+await agentCheck('over-price',async ({limits,start,steps,lines},fault)=>{
+  limits.purchases = 1
+  await assert.rejects(start((send,n)=>send(success(fault?10:11,n===1?txid:'ef'.repeat(32)))),/exceeded/)
+  assert.equal(steps().filter(e=>e.what==='request').length,1)
+  assert.match(lines.at(-1),/zats=11 counted=13$/)
+})
+
+await agentCheck('daemon-amount',async ({start,steps,limits,add,calls},fault)=>{
+  limits.purchases = 1
+  add(0)
+  const reply = success(fault?10:4)
+  reply.result.amount_zats = 9
+  const counts = await start(send=>send(reply))
+  const [,paid] = steps()
+  assert.equal(calls.length,1)
+  assert.match(calls[0].request,/^\{.*\}\n$/)
+  assert.equal(JSON.parse(calls[0].request).method,'pay_and_fetch')
+  assert.deepEqual([counts.zats,paid.zec,paid.txid,'fee' in paid],[4,4,txid,false])
+  const state = fresh(), wallet = state.buyers[paid.who], before = wallet.balance
+  apply(state,{...paid,run:1,seq:1})
+  assert.equal(wallet.balance,before-4)
+  assert.ok(Number.isFinite(wallet.used))
+})
+
+await agentCheck('unmapped-code',async ({add,start,steps,lines,until,calls},fault)=>{
+  add(0,{expectRefusal:true})
+  add(0,{expectRefusal:true})
+  const codes = ['busy','price_not_allowed','payee_mismatch','response_too_large',fault?'paused':'unavailable']
+  const done = start((send,n)=>send(denial(codes[n-1])))
+  await flush()
+  for (let t=1000;t<=5000;t+=1000) await until(t)
+  assert.equal(calls.length,5)
+  const counts = await done
+  assert.deepEqual(steps().filter(e=>e.what==='refused').map(e=>e.reason),['ExceedsPerCall','PayToMismatch'])
+  assert.deepEqual([counts.unmapped,counts.refusals,counts.counted],[3,2,0])
+  assert.deepEqual(lines.slice(0,-1),['busy','response_too_large','unavailable'])
+})
+
+await agentCheck('unexpected-payment',async ({plans,limits,start,calls,steps},fault)=>{
+  plans[agents[0]].purchases[0].expectRefusal = !fault
+  limits.purchases = 1
+  await assert.rejects(start(send=>send(success())),/Expected a refusal/)
+  assert.equal(calls.length,1)
+  assert.equal(steps()[1].what,'paid')
+})
+
+await agentCheck('testnet-only',async ({config,limits,start,feed,calls,statuses},fault)=>{
+  limits.purchases = 1
+  for (const key of Object.keys(limits)) {
+    const value = limits[key]
+    delete limits[key]
+    await assert.rejects(start(),/limits/)
+    limits[key] = value
+  }
+  for (const key of ['maxFeeZats','pauseSeconds','retryWindowSeconds']) {
+    const value = config[key]
+    for (const invalid of [undefined,0,1.5,-1]) {
+      config[key] = invalid
+      await assert.rejects(start(),new RegExp(key))
+    }
+    config[key] = value
+  }
+  config.retryWindowSeconds = 101
+  await assert.rejects(start(),/retryWindowSeconds/)
+  config.retryWindowSeconds = 100
+  config.network = 'mainnet'
+  await assert.rejects(start(),/testnet/)
+  config.network = 'testnet'
+  for (const change of [{network:undefined},{paused:true},{synced:false},{spendable_notes:0},{network:fault?'testnet':'mainnet'}]) {
+    statuses.length = 0
+    await assert.rejects(start(send=>send(success()),socket=>
+      socket.endsWith(agents.at(-1))?{...readyStatus,...change}:readyStatus),/network|testnet|ready/)
+    assert.equal(new Set(statuses).size,3)
+    assert.equal(calls.length,0)
+    assert.ok(!existsSync(feed))
+  }
+})
+
+await agentCheck('agent-live',async ({add,start,feed,clock,steps,until,limits},fault)=>{
+  limits.purchases = 3
+  add(1)
+  add(2)
+  const done = start((send,n)=>send(n===1?pending:n===2?denial('paused'):success(5,n===3?'ef'.repeat(32):txid)))
+  await flush()
+  const source = live(feed,clock), stream = replay(source,clock)
+  await until(1000)
+  await done
+  if (fault) appendFileSync(feed,'{}\n')
+  await until(1250)
+  assert.equal(source.dropped,0)
+  assert.equal(stream.log[0].e.run,7)
+  assert.equal(steps().length,8)
+  assert.deepEqual(stream.log.slice(1).map(s=>s.e),steps().map((e,i)=>({...e,run:7,seq:i+1})))
+  stream.close()
+})
+
+await agentCheck('agent-privacy',async ({add,start,feed,lines,until},fault)=>{
+  const hidden = {address:'private-address',headers:{Accept:'private-header'},memo:'private-memo',
+    body_base64:'private-body',message:'private-message',url:'https://private.invalid/'}
+  add(0)
+  add(0)
+  const reply = success()
+  Object.assign(reply.result,hidden)
+  Object.assign(reply.result.payment,hidden)
+  const answers = [reply,denial('busy',hidden),success('private-value','cd'.repeat(32))]
+  const done = start((send,n)=>send(answers[n-1]))
+  await flush()
+  await until(1000)
+  await until(2000)
+  assert.equal((await done).unknown,1)
+  if (fault) lines.push(hidden.memo)
+  assert.doesNotMatch(readFileSync(feed,'utf8')+lines.join('\n'),/private/)
 })
 
 // Drive app.mjs through its real message handler without opening a socket.
