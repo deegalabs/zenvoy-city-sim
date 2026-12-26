@@ -100,7 +100,7 @@ Keep `stopFile` separate from the lock and report. The runner refuses to start i
 
 ### Orders and reports
 
-Agents cycle through their lists at the same time. An empty list places no orders. Each agent waits `pauseSeconds` between orders. The run ends when all agents finish. Base URLs may repeat. Each new GET adds `zenvoy_order` with the run number, order number and a random ID for the runner process.
+Agents cycle through their lists at the same time. An empty list places no orders. Each agent waits `pauseSeconds` between orders. The run ends when all agents finish. Base URLs may repeat. Each order adds a fresh random UUID as `zenvoy_order`. A retry sends the same request, including that UUID.
 
 To test a refusal, add a field such as `"expectRefusal": "price_not_allowed"` to an order. The choices are `paused`, `merchant_not_allowed`, `payee_mismatch`, `price_not_allowed`, `rate_limited` and `budget_exhausted`. Any other result, including a different refusal or a free answer, increments `mismatched`. The runner prints the agent and order number.
 
@@ -136,6 +136,28 @@ The runner waits up to 400 seconds because one daemon call can take about 370 se
 
 **An unknown or unresolved order may still be paid.** Each keeps its full reservation. Check those payments before another run.
 
-The runner prints a final report with one line per open order naming the agent and order number, followed by the totals. It also saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report. The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
+The runner prints and saves the reason for a stop or failure, open and mismatched orders, and final totals. Each order line names the agent and order number. Open orders include the `zenvoy_order` ID and any known transaction ID. If the transaction ID changed, both valid IDs appear. The feed omits `zenvoy_order`. When an error code stops an agent, the report names the agent and gives the code. It prints `unrecognised code` for unknown codes. The runner saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report.
+
+A report without the totals line is incomplete. Every `request` in the feed without a later `paid` or `refused` may be paid.
+
+The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
+
+## Prepare a testnet lab
+
+DeegaLabs runs these three demo shops on one machine. Each shop has a till, a small wallet that receives its payments. The shop gets the till's address and viewing key. That key also shows the till's returns. The shops, agents and tills share one OS user. None is isolated from the others. Do not use this lab to demonstrate key isolation.
+
+Use an empty directory outside this checkout. The helper writes files and prints commands. Follow the printed steps between commands. Only run the printed `node run.mjs` command when you are ready to spend testnet coins.
+
+This lab runs on Linux only and needs port 443 free on 127.0.0.11, 127.0.0.12 and 127.0.0.13. In the zenvoy402 repository, run `cargo build --release -p zenvoyd -p zenvoy-demo-merchant` and put both binaries on `PATH`. Run the lab commands from this repository's root.
+
+1. Run `node lab.mjs create /home/alex/lab`. Follow the wallet, address and certificate steps. Add the three lines to `/etc/hosts`.
+2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments do not give 4 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
+3. Run `node lab.mjs settings /home/alex/lab 1 500000 300000 600000`. Replace the example run number and balances. Enter the spendable balances shown by `status` in zats, in the order news, data, support.
+
+Before repeating `cert`, delete `ca.pem`, `cert.pem` and `key.pem` in that shop's directory. Otherwise the command replaces the first two files and then fails on the existing key, leaving mismatched files.
+
+Port 443 needs permission. Use `sudo setcap 'cap_net_bind_service=+ep' <path to zenvoy-demo-merchant>` before starting the shops. The helper checks that each address came from its wallet. `zenvoy-demo-merchant` does not check this yet. Do not change `address.txt` or `merchant.ufvk` after `finish`: the shop would not see its payments.
+
+To return coins, stop the till's daemon if it is running, sync with `zenvoyd --dir <till> run --once --target-notes 1`, then run `zenvoyd --dir <till> send --url https://<agent>.test/ --to <that agent's fund address> --zats <n> --memo "return"`. The till's policy allows only that agent and at most 1,000,000 zats per send. Received coins need 10 confirmations. Leave some zats in the till for the network fee.
 
 Private while in development. No licence has been chosen.

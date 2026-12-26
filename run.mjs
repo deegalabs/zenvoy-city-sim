@@ -56,18 +56,27 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
   const duration = limits.minutes*60000
 
   const totals = ()=>Object.entries(counts).map(([key,n])=>key+'='+n).join(' ')
+  function report(line) {
+    details.push(line)
+    print(line)
+  }
   function fail(message) {
-    failure ??= Error(message)
-    stop(message)
+    if (failure) return
+    failure = Error(message)
+    if (orders.signal.aborted) report(message)
+    else stop(message)
   }
   function stop(cause) {
     if (orders.signal.aborted) return
-    print('Stopping on '+cause)
+    report('Stopping on '+cause)
     orders.abort()
     if (!writer) controller.abort()
     else drain = clock.set(()=>controller.abort('timeout'),drainMs)
   }
   function interrupt(signal) {
+    if (!interrupted && signal === 'SIGINT' && orders.signal.aborted) {
+      print('Press Ctrl+C again to end the wait.')
+    }
     if (interrupted && signal !== 'SIGHUP') controller.abort()
     interrupted = true
     stop(signal)
@@ -83,7 +92,7 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     pulse = clock.set(heartbeat,20000)
   }
   const session = {
-    counts, print, fail, details, payments:new Set(), number:run, retryWindowSeconds,
+    counts, print, fail, report, payments:new Set(), retryWindowSeconds,
     pause:()=>daemon.pause(pauseSeconds*1000,orders.signal),
     write(event) {
       try {
@@ -135,27 +144,34 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     }))
     if (failure) throw failure
     return counts
+  } catch (error) {
+    if (writer && !failure) report(error.message)
+    failure = error
+    throw error
   } finally {
     controller.abort()
     for (const id of [deadline,pulse,drain]) if (id !== undefined) clock.clear(id)
-    for (const [signal,handler] of handlers) signals.off(signal,handler)
-    details.push(totals())
-    for (const line of details) print(line)
-    writer?.finish(details)
+    report(totals())
+    try {
+      writer?.finish(details)
+      if (writer && failure) failure.reported = true
+    } catch (error) {
+      const message = 'Cannot write run report ('+error.message+')'
+      if (!failure) throw Error(message)
+      print(message)
+    } finally {
+      for (const [signal,handler] of handlers) signals.off(signal,handler)
+    }
   }
 }
 
 if (import.meta.main) {
-  for (const stream of [process.stdout,process.stderr]) {
-    stream.on('error',error=>{
-      if (error.code !== 'EPIPE' && error.code !== 'EIO') throw error
-    })
-  }
+  for (const stream of [process.stdout,process.stderr]) stream.on('error',()=>{})
   try {
     const counts = await runAgents(process.argv[2])
     if (counts?.unknown || counts?.unresolved || counts?.mismatched) process.exitCode = 1
   } catch (error) {
-    console.error(error.message)
+    if (!error.reported) console.error(error.message)
     process.exitCode = 1
   }
 }
