@@ -2,7 +2,6 @@ import {randomUUID} from 'node:crypto'
 import {rules} from './model.mjs'
 import {validTxid} from './events.mjs'
 
-const runner = randomUUID()
 const reasons = new Map(Object.entries({
   paused:'Paused', merchant_not_allowed:'DomainNotAllowed', payee_mismatch:'PayToMismatch',
   price_not_allowed:'ExceedsPerCall', rate_limited:'RateLimited', budget_exhausted:'ExceedsDailyBudget'
@@ -18,6 +17,15 @@ const noPayment = new Set([
 ])
 const pendingCodes = new Set(['not_accepted','payment_failed','fetch_failed'])
 
+function orderUrl(url) {
+  const id = randomUUID(), target = new URL(url)
+  if (target.searchParams.has('zenvoy_order')) {
+    target.searchParams.set('zenvoy_order',id)
+    return target.href
+  }
+  return url + (url.includes('?') ? '&' : '?') + 'zenvoy_order=' + id
+}
+
 export async function agent(who, {socket,purchases}, run, daemon) {
   let busy = 0, errors = 0
   for (let i=0; purchases.length; i=(i+1)%purchases.length) {
@@ -25,8 +33,7 @@ export async function agent(who, {socket,purchases}, run, daemon) {
     const group = run.reserve(maxZats)
     if (!group) return
     const purchase = {who,site,item,group}
-    const target = url + (url.includes('?') ? '&' : '?') + 'zenvoy_order=' + run.number + '-' + group + '-' + runner
-    const line = JSON.stringify({method:'pay_and_fetch',params:{url:target,method:'GET'}})+'\n'
+    const line = JSON.stringify({method:'pay_and_fetch',params:{url:orderUrl(url),method:'GET'}})+'\n'
     run.write({what:'request',...purchase})
     const {payment,refusal,hold,extra,transient,unmapped,unpaid} = await follow(daemon,socket,line,expectRefusal,run)
 

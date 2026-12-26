@@ -100,7 +100,7 @@ Keep `stopFile` separate from the lock and report. The runner refuses to start i
 
 ### Orders and reports
 
-Agents cycle through their lists at the same time. An empty list places no orders. Each agent waits `pauseSeconds` between orders. The run ends when all agents finish. Base URLs may repeat. Each new GET adds `zenvoy_order` with the run number, order number and a random ID for the runner process.
+Agents cycle through their lists at the same time. An empty list places no orders. Each agent waits `pauseSeconds` between orders. The run ends when all agents finish. Base URLs may repeat. Each order adds a fresh random UUID as `zenvoy_order`. A retry sends the same request, including that UUID.
 
 To test a refusal, add a field such as `"expectRefusal": "price_not_allowed"` to an order. The choices are `paused`, `merchant_not_allowed`, `payee_mismatch`, `price_not_allowed`, `rate_limited` and `budget_exhausted`. Any other result, including a different refusal or a free answer, increments `mismatched`. The runner prints the agent and order number.
 
@@ -137,5 +137,17 @@ The runner waits up to 400 seconds because one daemon call can take about 370 se
 **An unknown or unresolved order may still be paid.** Each keeps its full reservation. Check those payments before another run.
 
 The runner prints a final report with one line per open order naming the agent and order number, followed by the totals. It also saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report. The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
+
+## Prepare a testnet lab
+
+DeegaLabs runs these three demo shops on one machine. Each shop has a till, a small wallet that receives its payments. The shop gets the till's address and viewing key. That key also shows the till's returns. The agents and tills share one OS user, so they are not isolated from each other.
+
+Use an empty directory and follow the printed steps between commands. The lab helper writes files and prints commands. Only run the printed `node run.mjs` command when you are ready to spend testnet coins.
+
+1. Run `node lab.mjs create /home/alex/lab`. Follow the wallet, address and certificate steps. Add the three lines to `/etc/hosts`.
+2. Run `node lab.mjs finish /home/alex/lab`. Review each policy and use the digest from its own check. Fund the three agents on testnet. Start the shops and agents in separate terminals.
+3. Run `node lab.mjs settings /home/alex/lab 1 500000 300000 600000`. Replace the example run number and balances. Enter balances in zats in the order news, data, support.
+
+Port 443 needs permission. On Linux, use `sudo setcap 'cap_net_bind_service=+ep' <path to zenvoy-demo-merchant>` before starting the shops. The lab helper cannot check that a shop's address belongs to its viewing key. Before a run with coins, use a `zenvoy-demo-merchant` that refuses to start when they do not match.
 
 Private while in development. No licence has been chosen.

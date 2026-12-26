@@ -83,7 +83,7 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     pulse = clock.set(heartbeat,20000)
   }
   const session = {
-    counts, print, fail, details, payments:new Set(), number:run, retryWindowSeconds,
+    counts, print, fail, details, payments:new Set(), retryWindowSeconds,
     pause:()=>daemon.pause(pauseSeconds*1000,orders.signal),
     write(event) {
       try {
@@ -135,13 +135,21 @@ export async function runAgents(file, {clock=timer, transport=socketTransport, s
     }))
     if (failure) throw failure
     return counts
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
     controller.abort()
     for (const id of [deadline,pulse,drain]) if (id !== undefined) clock.clear(id)
     for (const [signal,handler] of handlers) signals.off(signal,handler)
     details.push(totals())
     for (const line of details) print(line)
-    writer?.finish(details)
+    try { writer?.finish(details) }
+    catch (error) {
+      const message = 'Cannot write run report ('+error.message+')'
+      if (!failure) throw Error(message)
+      print(message)
+    }
   }
 }
 
