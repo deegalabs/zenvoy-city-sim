@@ -1104,14 +1104,19 @@ await agentCheck('separate-runners',async (ctx,fault)=>{
 })
 
 await agentCheck('closed-terminal',async (ctx,fault)=>{
-  ctx.limits.purchases = 1
-  const {status,stdout} = child(ctx,free,`
+  ctx.add(1)
+  ctx.limits.purchases = 2
+  const {status,stdout,folder} = child(ctx,success(),`
     if (!status) for (const stream of [process.stdout,process.stderr]) {
-      for (const code of ['EPIPE','${fault?'EINVAL':'EIO'}']) stream.emit('error',Object.assign(Error(code),{code}))
+      if (${fault}) stream.on('error',error=>{ if (error.code==='ENOSPC') throw error })
+      for (const code of ['EPIPE','EIO','ENOSPC']) stream.emit('error',Object.assign(Error(code),{code}))
     }
+    if (!status && line.includes('private.invalid/1/')) return socket.emit('data',Buffer.from('${JSON.stringify(free)}\\n'))
   `)
   assert.equal(status,0,stdout)
-  assert.match(stdout,/unpaid=1/)
+  const report = readFileSync(folder+'/run7.report.txt','utf8')
+  assert.match(report,/purchases=2 .*unpaid=1 .*zats=7 counted=9\n$/)
+  for (const line of report.trimEnd().split('\n')) assert.ok(stdout.split('\n').includes(line))
 })
 
 await agentCheck('paid-feed-failure',async (ctx,fault)=>{
@@ -1126,12 +1131,23 @@ await agentCheck('paid-feed-failure',async (ctx,fault)=>{
     }
   `)
   assert.equal(status,1)
-  assert.match(stdout,/Cannot write feed/)
+  assert.equal(stdout.split('\n').filter(line=>line.includes('Cannot write feed')).length,1)
   assert.match(stdout,/zats=7 counted=9/)
   const report = readFileSync(folder+'/run7.report.txt','utf8')
+  assert.match(report,/Stopping on Cannot write feed/)
   assert.match(report,/news-agent order=1 paid zats=7/)
   assert.match(report,/zats=7 counted=9\n$/)
 })
+
+await agentCheck('report-before-off',async ({start,signals,limits,dir})=>{
+  limits.purchases = 1
+  const off = signals.off
+  signals.off = (signal,handler)=>{
+    assert.ok(statSync(dir+'/run7.report.txt').size > 0,'Empty report at '+signal+' removal')
+    off.call(signals,signal,handler)
+  }
+  await start(send=>send(free))
+},['run.mjs','report(totals())','signals.off(...handlers[0])\n    report(totals())'])
 
 await agentCheck('report-failure',async (ctx,fault)=>{
   ctx.limits.purchases = 1
@@ -1139,14 +1155,20 @@ await agentCheck('report-failure',async (ctx,fault)=>{
     const {status,stdout} = child(ctx,success(amount),`
       if (!status) {
         const write = fs.writeFileSync
+        process.once('exit',()=>{
+          for (const signal of ['SIGINT','SIGTERM','SIGHUP']) {
+            if (process.listenerCount(signal)) console.error('Still handling '+signal)
+          }
+        })
         fs.writeFileSync = (fd,text)=>{
-          if (text.startsWith('${fault?'missing':'purchases='}')) throw Error('disk full')
+          if (text.includes('${fault?'missing':'purchases='}')) throw Error('disk full')
           write(fd,text)
         }
         syncBuiltinESMExports()
       }
     `)
     assert.equal(status,1)
+    assert.doesNotMatch(stdout,/Still handling/)
     if (amount===11) assert.match(stdout,/\nDaemon payment exceeded the configured maximum\n$/)
     const reports = stdout.split('\n').filter(line=>line.includes('disk full'))
     assert.deepEqual(reports,['Cannot write run report (disk full)'])
@@ -1211,6 +1233,12 @@ await agentCheck('daemon-codes',async ({dir,config,limits,start,calls,lines,cloc
   }
 },['agent.mjs', "!pending && (code", "(code"])
 
+check('empty-report-warning',fault=>{
+  const section = read('README.md').split('run<N>.report.txt')[1]?.split('\n#')[0] ?? ''
+  const text = fault ? section.replace('may be paid','was not paid') : section
+  assert.ok(text.includes('An empty report means the runner was killed. Every `request` in the feed without a later `paid` or `refused` may be paid.'))
+})
+
 await agentCheck('private-report',async ({start,limits,dir,add,lines,config,until})=>{
   add(1)
   limits.purchases = 2
@@ -1222,10 +1250,19 @@ await agentCheck('private-report',async ({start,limits,dir,add,lines,config,unti
   const path = dir+'/run7.report.txt'
   assert.ok(existsSync(path))
   assert.equal(statSync(path).mode & 0o777,0o600)
-  assert.deepEqual(readFileSync(path,'utf8').split('\n'),[
-    'news-agent order=1 unknown','data-agent order=2 unresolved',lines.at(-1),''
+  assert.deepEqual(lines.slice(1),[
+    'Stopping on purchase limit','news-agent order=1 unknown','data-agent order=2 unresolved txid='+txid,lines.at(-1)
   ])
+  assert.equal(readFileSync(path,'utf8'),lines.slice(1).join('\n')+'\n')
 },['run.mjs',"'.report.txt'","'.wrong'"])
+
+await agentCheck('report-failure-after-stop',async ({start,limits,lines,dir})=>{
+  limits.purchases = 1
+  await assert.rejects(start(send=>send(success(11))),/exceeded/)
+  const report = readFileSync(dir+'/run7.report.txt','utf8')
+  assert.match(report,/Stopping on purchase limit\nDaemon payment exceeded the configured maximum\n/)
+  assert.equal(report,lines.slice(1).join('\n')+'\n')
+},['run.mjs','report(message)','print(message)'])
 
 await agentCheck('run-lock',async ({start,dir,config,calls,limits})=>{
   limits.purchases = 1
@@ -1335,6 +1372,29 @@ await agentCheck('stop-heartbeat',async ({config,start,stopFile,until,clock})=>{
   assert.equal((await done).purchases,1)
 },['run.mjs', "if (!mayContinue(stopFile)) stop('stopFile')", ''])
 
+for (const [name,cause] of [['file','stopFile'],['limit','purchase limit']]) {
+  await agentCheck('ctrl-c-after-'+name,async ({start,signals,clock,lines,limits,stopFile,until})=>{
+    if (cause==='purchase limit') limits.purchases = 1
+    const done = start(()=>{})
+    await flush()
+    if (cause==='stopFile') {
+      writeFileSync(stopFile,'stop')
+      await until(20000)
+    }
+    assert.equal(lines.at(-1),'Stopping on '+cause)
+    signals.emit('SIGINT')
+    await flush()
+    assert.ok(clock.scheduled)
+    const hint = 'Press Ctrl+C again to end the wait.'
+    assert.equal(lines.at(-1),hint)
+    signals.emit('SIGINT')
+    await flush()
+    assert.ok(!clock.scheduled)
+    assert.equal((await done).unknown,1)
+    assert.equal(lines.filter(line=>line===hint).length,1)
+  },['run.mjs',"signal === 'SIGINT'","signal === 'SIGTERM'"])
+}
+
 await agentCheck('second-signal',async ({start,signals,clock,lines,stopFile})=>{
   const done = start(()=>{})
   await flush()
@@ -1402,7 +1462,7 @@ await agentCheck('temporary-errors',async ({add,start,plans,limits,calls,until})
   assert.equal((await done).purchases,18)
 },['agent.mjs', 'busy === 5', 'busy === 2'])
 
-await agentCheck('expected-code',async ({start,plans,lines,until})=>{
+await agentCheck('expected-code',async ({start,plans,lines,until,dir})=>{
   plans[agents[0]].purchases[0].expectRefusal = 'price_not_allowed'
   const replies = [denial('price_not_allowed'),denial('payee_mismatch'),free,denial('new_code',{message:'private'})]
   const done = start((send,n)=>send(replies[n-1]))
@@ -1412,6 +1472,7 @@ await agentCheck('expected-code',async ({start,plans,lines,until})=>{
   assert.deepEqual([counts.mismatched,counts.refusals,counts.unknown],[3,2,1])
   assert.deepEqual(lines.slice(1,-1),['news-agent order=2 mismatched','news-agent order=3 mismatched',
     'news-agent order=4 unknown mismatched'])
+  assert.equal(readFileSync(dir+'/run7.report.txt','utf8'),lines.slice(1).join('\n')+'\n')
 },['agent.mjs', 'refusal !== expectRefusal', '!refusal'])
 
 await agentCheck('missing-socket',async ({plans,start,statuses},fault)=>{
@@ -1663,7 +1724,7 @@ await agentCheck('late-retry',async ({config,add,limits,start,until,calls,plans}
   assert.deepEqual([counts.unresolved,counts.refusals,counts.counted],[1,2,12])
 })
 
-await agentCheck('pending-outcome',async ({start,add,until,calls},fault)=>{
+await agentCheck('pending-outcome',async ({start,add,until,calls,dir},fault)=>{
   add(1)
   add(2)
   const errors = ['not_accepted','payment_failed','fetch_failed']
@@ -1677,17 +1738,23 @@ await agentCheck('pending-outcome',async ({start,add,until,calls},fault)=>{
   const counts = await done
   assert.deepEqual([counts.unknown,counts.unresolved,counts.counted],[1,2,36])
   assert.deepEqual(calls.slice(0,3).map(purchaseUrl),calls.slice(3).map(purchaseUrl))
+  const report = readFileSync(dir+'/run7.report.txt','utf8')
+  for (const {error} of answers.slice(0,3)) assert.ok(report.includes('txid='+error.txid))
 })
 
-await agentCheck('changed-txid',async ({start,clock,steps,limits,lines},fault)=>{
+await agentCheck('changed-txid',async ({start,clock,steps,limits,lines,dir})=>{
   limits.purchases = 1
-  const done = start((send,n)=>send(n===1?pending:success(7,fault?txid:'cd'.repeat(32))))
+  const changed = 'cd'.repeat(32)
+  const done = start((send,n)=>send(n===1?pending:success(7,changed)))
   await flush()
   clock.until(1000)
   await assert.rejects(done,/transaction id/)
   assert.match(lines.at(-1),/counted=24$/)
   assert.ok(!steps().some(e=>e.what==='paid'))
-})
+  const detail = 'news-agent order=1 unresolved txid='+txid+' changed='+changed
+  assert.ok(lines.includes(detail))
+  assert.ok(readFileSync(dir+'/run7.report.txt','utf8').includes(detail))
+},['agent.mjs','unresolved(pending,txid)','unresolved(pending,pending)'])
 
 await agentCheck('null-payment',async ({add,limits,start,steps,until,lines},fault)=>{
   add(0,{expectRefusal:'price_not_allowed'})
@@ -1731,7 +1798,7 @@ await agentCheck('payment-drain',async ({start,signals,until,steps,lines,clock})
   const counts = await done
   assert.deepEqual(steps().map(e=>e.what),['request'])
   assert.equal(counts.unresolved,1)
-  assert.match(lines.at(-2),/^news-agent order=1 unresolved$/)
+  assert.equal(lines.at(-2),'news-agent order=1 unresolved txid='+txid)
   assert.match(lines.at(-1),/zats=0 counted=12$/)
 },['run.mjs', '400000', '400001'])
 
@@ -1741,7 +1808,7 @@ await agentCheck('duplicate-pending',async ({start,add,limits,until,lines})=>{
   const done = start((send,n)=>send(n===1 ? success() : n===2 ? pending : free))
   const check = assert.rejects(done,/already counted/)
   await Promise.all([check,flush().then(()=>until(1000))])
-  assert.ok(lines.includes('data-agent order=2 unresolved'))
+  assert.ok(lines.includes('data-agent order=2 unresolved txid='+txid))
 },['agent.mjs', 'run.payments.has(txid)', 'payment && run.payments.has(txid)'])
 
 await agentCheck('repeated-txid',async ({limits,start,steps,clock},fault)=>{

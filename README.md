@@ -136,7 +136,11 @@ The runner waits up to 400 seconds because one daemon call can take about 370 se
 
 **An unknown or unresolved order may still be paid.** Each keeps its full reservation. Check those payments before another run.
 
-The runner prints a final report with one line per open order naming the agent and order number, followed by the totals. It also saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report. The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
+The runner prints and saves the reason for a stop or failure, open and mismatched orders, and final totals. Each order line names the agent and order number. Open orders include any known transaction ID, or both IDs if the ID changed. The runner saves the report in the feed directory as `run<N>.report.txt` with mode `0600`. Closing the terminal does not prevent the runner from saving the report.
+
+An empty report means the runner was killed. Every `request` in the feed without a later `paid` or `refused` may be paid.
+
+The exit code is 1 if `unknown`, `unresolved` or `mismatched` is above zero, or if the run fails. A clean run exits with code 0.
 
 ## Prepare a testnet lab
 
