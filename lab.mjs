@@ -125,20 +125,18 @@ function install(dir,files) {
 }
 
 function finish(dir,rows) {
-  const files = new Map(), seen = new Map(), previous = new Map()
+  const files = new Map(), keys = new Set()
   function pair(dir,path) {
     const step = 'Repeat zenvoyd --dir '+dir+' address > '+path
     const value = input(path,step,address)
     const db = dir+'/wallet.sqlite'
     const {ufvk:key,owns} = input(db,'Check init and repeat run --once --target-notes 1. '+step,file=>viewingKey(file,value))
     if (!owns) throw Error(path+' does not belong to this wallet. '+step)
-    if (seen.has(value)) throw Error(path+' has a duplicate value. '+step)
-    if (seen.has(key)) throw Error(db+' has a duplicate key. Check init and repeat run --once --target-notes 1.')
-    seen.set(value,path)
-    seen.set(key,db)
+    if (keys.has(key)) throw Error(db+' has a duplicate key. Check init and repeat run --once --target-notes 1.')
+    keys.add(key)
     return {key,value}
   }
-  function plan(dir,source,text) {
+  function plan(dir,text) {
     const path = dir+'/policy.toml'
     if (stat(path)) {
       const step = 'Check the policy from init before repeating finish.'
@@ -148,8 +146,6 @@ function finish(dir,rows) {
         if (withoutPayee(old)!==withoutPayee(text)) {
           throw Error('Your edits would be lost. Move '+path+' aside, then repeat finish.')
         }
-        const payee = old.match(/^pay_to = "(utest1[a-z0-9]+)"$/m)?.[1]
-        if (payee) previous.set(payee,source)
       } else if (/^\s*(?:\[+\s*)?["']?domains\b/m.test(old)) {
         throw Error(path+' already has domains. '+step)
       }
@@ -165,22 +161,18 @@ function finish(dir,rows) {
     row.address = merchant.value
     row.fund = pair(wallet,wallet+'/fund-address.txt').value
     files.set(shop+'/merchant.ufvk',merchant.key+'\n')
-    plan(wallet,shop+'/address.txt',policy(host,row.address,price,true))
-    plan(till,wallet+'/fund-address.txt',policy(agent+'.test',row.fund,1000000))
-  }
-  for (const [payee,path] of previous) {
-    if (seen.has(payee) && seen.get(payee)!==path) {
-      throw Error(path+' and '+seen.get(payee)+' changed recipients. Repeat both zenvoyd address steps.')
-    }
+    plan(wallet,policy(host,row.address,price,true))
+    plan(till,policy(agent+'.test',row.fund,1000000))
   }
   install(dir,files)
 
+  print('These policies use the lab limits, not the ones from init. Review them before you accept.')
   for (const {wallet,till} of rows) for (const path of [wallet,till]) {
     print('zenvoyd --dir '+path+' policy-check')
     print('zenvoyd --dir '+path+' policy-accept --sha256 <the digest it printed>')
   }
   print('Fund these testnet addresses.')
-  for (const {agent,fund,minimum} of rows) print(agent+' '+fund+' at least '+minimum+' zats')
+  for (const {agent,fund,minimum} of rows) print(agent+' '+fund+' at least '+minimum+' zats in one payment')
   for (const [i,{shop,host,ip,price}] of rows.entries()) {
     const other = rows[(i+1)%rows.length].address
     print(`zenvoy-demo-merchant --dir ${shop} serve --listen ${ip}:443 --host ${host} --price ${price} --rogue-pay-to ${other}`)

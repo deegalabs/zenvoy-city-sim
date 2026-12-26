@@ -151,13 +151,13 @@ Use an empty directory outside this checkout. The helper writes files and prints
 This lab runs on Linux only and needs port 443 free on 127.0.0.11, 127.0.0.12 and 127.0.0.13. In the zenvoy402 repository, run `cargo build --release -p zenvoyd -p zenvoy-demo-merchant` and put both binaries on `PATH`. Run the lab commands from this repository's root.
 
 1. Run `node lab.mjs create /home/alex/lab`. Follow the wallet, address and certificate steps. Add the three lines to `/etc/hosts`.
-2. Run `node lab.mjs finish /home/alex/lab`. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
+2. Run `node lab.mjs finish /home/alex/lab`. It replaces the policy from `init` with the lab limits. Review each policy and use the digest from its own check. Send at least the printed minimum to each agent on testnet, in one payment. Two smaller payments do not give 4 notes. Start the shops and agents in separate terminals. Run the printed `status` commands and wait for each agent to show 4 spendable notes before step 3.
 3. Run `node lab.mjs settings /home/alex/lab 1 500000 300000 600000`. Replace the example run number and balances. Enter the spendable balances shown by `status` in zats, in the order news, data, support.
 
 Before repeating `cert`, delete `ca.pem`, `cert.pem` and `key.pem` in that shop's directory. Otherwise the command replaces the first two files and then fails on the existing key, leaving mismatched files.
 
-Port 443 needs permission. Use `sudo setcap 'cap_net_bind_service=+ep' <path to zenvoy-demo-merchant>` before starting the shops. The helper checks that each address came from its wallet. The shop program must also refuse to start when its address and viewing key do not match.
+Port 443 needs permission. Use `sudo setcap 'cap_net_bind_service=+ep' <path to zenvoy-demo-merchant>` before starting the shops. The helper checks that each address came from its wallet. `zenvoy-demo-merchant` does not check this yet. Do not change `address.txt` or `merchant.ufvk` after `finish`: the shop would not see its payments.
 
-To return coins, stop the till's daemon if it is running, sync with `zenvoyd --dir <till> run --once --target-notes 1`, then run `zenvoyd --dir <till> send --url https://<agent>.test/ --to <that agent's fund address> --zats <n> --memo "return"`. The till's policy allows only that agent.
+To return coins, stop the till's daemon if it is running, sync with `zenvoyd --dir <till> run --once --target-notes 1`, then run `zenvoyd --dir <till> send --url https://<agent>.test/ --to <that agent's fund address> --zats <n> --memo "return"`. The till's policy allows only that agent and at most 1,000,000 zats per send. Received coins need 10 confirmations. Leave some zats in the till for the network fee.
 
 Private while in development. No licence has been chosen.

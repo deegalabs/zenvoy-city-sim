@@ -2121,10 +2121,12 @@ labCheck('funding',(ctx,fault)=>{
   const start = lines.indexOf('Fund these testnet addresses.')
   assert.ok(start>=0)
   if (fault) lines.splice(start+1,1)
+  const limits = lines.indexOf('These policies use the lab limits, not the ones from init. Review them before you accept.')
+  assert.ok(limits>=0 && limits<lines.findIndex(line=>line.endsWith(' policy-check')))
   const runs = [], statuses = []
   for (const [i,{wallet,shop,fund}] of rows.entries()) {
     const size = [75000,45000,105000][i]
-    assert.equal(lines[start+i+1],agents[i]+' '+fund+' at least '+minimums[i]+' zats')
+    assert.equal(lines[start+i+1],agents[i]+' '+fund+' at least '+minimums[i]+' zats in one payment')
     runs.push(lines.indexOf(`zenvoyd --dir ${wallet} run --max-wait 120 --extra-root-ca ${shop}/ca.pem --min-note-zats ${size}`))
     statuses.push(lines.indexOf(`zenvoyd --dir ${wallet} status --min-note-zats ${size}`))
   }
@@ -2359,6 +2361,7 @@ refuseFinish('wal',r=>r.db,path=>{
   db.exec('PRAGMA journal_mode=WAL; DELETE FROM accounts')
   db.close()
 },/run --once/)
+refuseFinish('side-file-link',r=>r.db,path=>symlinkSync('missing',path+'-shm'),/run --once/)
 refuseFinish('orphan-wal',r=>r.db,path=>{
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode=WAL; DELETE FROM accounts')
