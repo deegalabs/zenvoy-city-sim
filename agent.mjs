@@ -17,8 +17,8 @@ const noPayment = new Set([
 ])
 const pendingCodes = new Set(['not_accepted','payment_failed','fetch_failed'])
 
-function orderUrl(url) {
-  const id = randomUUID(), target = new URL(url)
+function orderUrl(url,id) {
+  const target = new URL(url)
   if (target.searchParams.has('zenvoy_order')) {
     target.searchParams.set('zenvoy_order',id)
     return target.href
@@ -32,10 +32,11 @@ export async function agent(who, {socket,purchases}, run, daemon) {
     const {site,item,url,maxZats,expectRefusal} = purchases[i]
     const group = run.reserve(maxZats)
     if (!group) return
+    const id = randomUUID()
     const purchase = {who,site,item,group}
-    const line = JSON.stringify({method:'pay_and_fetch',params:{url:orderUrl(url),method:'GET'}})+'\n'
+    const line = JSON.stringify({method:'pay_and_fetch',params:{url:orderUrl(url,id),method:'GET'}})+'\n'
     run.write({what:'request',...purchase})
-    const {payment,refusal,hold,txid,changed,transient,unmapped,unpaid} = await follow(daemon,socket,line,expectRefusal,run)
+    const {payment,refusal,hold,txid,changed,transient,unmapped,unpaid,code} = await follow(daemon,socket,line,expectRefusal,run)
 
     const mismatch = expectRefusal && refusal !== expectRefusal
     if (mismatch) run.counts.mismatched++
@@ -46,8 +47,13 @@ export async function agent(who, {socket,purchases}, run, daemon) {
       if (txid) fields.push('txid='+txid)
       if (validTxid(changed)) fields.push('changed='+changed)
       if (mismatch) fields.push('mismatched')
+      if (hold) fields.push('zenvoy_order='+id)
       run.report(fields.join(' '))
     }
+    busy = transient ? busy+1 : 0
+    errors = unmapped ? errors+1 : 0
+    const stopped = busy === 5 || errors === 2
+    if ((hold || stopped) && code) run.report(who+' stopped on '+code)
     if (unpaid) run.counts.unpaid++
     if (hold) {
       run.counts[hold]++
@@ -73,9 +79,7 @@ export async function agent(who, {socket,purchases}, run, daemon) {
         run.counts.refusals++
       }
     }
-    busy = transient ? busy+1 : 0
-    errors = unmapped ? errors+1 : 0
-    if (busy === 5 || errors === 2) return
+    if (stopped) return
     await run.pause()
   }
 }
@@ -133,7 +137,14 @@ async function follow(daemon,socket,line,expectRefusal,run) {
     const reply = await daemon.call(socket,line)
     if (reply === null && daemon.signal.reason === 'timeout') break
     const result = outcome(reply,pending,expectRefusal,run)
-    if (!result.retry) return result
+    if (!result.retry) {
+      if (reply?.ok === false && reply.error) {
+        const {code} = reply.error
+        result.code = isRefusal(code) || temporary.has(code) || noPayment.has(code) || pendingCodes.has(code)
+          ? code : 'unrecognised code'
+      }
+      return result
+    }
     pending = result.retry
     const remaining = expires - daemon.now()
     if (remaining <= 0) break

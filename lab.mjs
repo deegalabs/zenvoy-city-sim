@@ -25,6 +25,12 @@ function directory(path,missing=false) {
 }
 
 function create(dir,rows) {
+  if (dir===import.meta.dirname || dir.startsWith(import.meta.dirname+'/')) {
+    throw Error('Choose a directory outside this checkout to keep wallets private.')
+  }
+  if (rows.some(r=>Buffer.byteLength(r.wallet+'/zenvoyd.sock')>107)) {
+    throw Error('Choose a shorter directory. Each socket path must fit in 107 bytes.')
+  }
   const wallets = [...rows.map(r=>r.till),...rows.map(r=>r.wallet)]
   if (stat(dir) && readdirSync(dir).length) throw Error(dir+' must be empty. Choose another directory.')
   try {
@@ -59,7 +65,7 @@ function input(path,step,read) {
   throw Error(path+' is missing or invalid. '+step)
 }
 
-function viewingKey(path) {
+function viewingKey(path,value) {
   // Even read-only SQLite can create side files for a closed WAL database.
   // Keep normal locking and read the WAL if there are uncheckpointed changes.
   const wal = stat(path+'-wal'), journal = stat(path+'-journal'), shm = stat(path+'-shm')
@@ -68,9 +74,10 @@ function viewingKey(path) {
   const file = wal?.size || journal?.size ? path : 'file:'+path+'?immutable=1'
   const db = new DatabaseSync(file,{readOnly:true})
   try {
-    const accounts = db.prepare('SELECT ufvk FROM accounts LIMIT 2').all()
+    const accounts = db.prepare(`SELECT ufvk, EXISTS(SELECT 1 FROM addresses WHERE address = ?) AS owns
+      FROM accounts LIMIT 2`).all(value)
     const key = accounts[0]?.ufvk
-    if (accounts.length===1 && typeof key==='string' && key.startsWith('uviewtest1')) return key
+    if (accounts.length===1 && typeof key==='string' && key.startsWith('uviewtest1')) return accounts[0]
   } finally { db.close() }
 }
 
@@ -119,11 +126,17 @@ function install(dir,files) {
 
 function finish(dir,rows) {
   const files = new Map(), seen = new Map(), previous = new Map()
-  function distinct(path,step,read) {
-    const value = input(path,step,read)
+  function pair(dir,path) {
+    const step = 'Repeat zenvoyd --dir '+dir+' address > '+path
+    const value = input(path,step,address)
+    const db = dir+'/wallet.sqlite'
+    const {ufvk:key,owns} = input(db,'Check init and repeat run --once --target-notes 1. '+step,file=>viewingKey(file,value))
+    if (!owns) throw Error(path+' does not belong to this wallet. '+step)
     if (seen.has(value)) throw Error(path+' has a duplicate value. '+step)
+    if (seen.has(key)) throw Error(db+' has a duplicate key. Check init and repeat run --once --target-notes 1.')
     seen.set(value,path)
-    return value
+    seen.set(key,db)
+    return {key,value}
   }
   function plan(dir,source,text) {
     const path = dir+'/policy.toml'
@@ -131,6 +144,10 @@ function finish(dir,rows) {
       const step = 'Check the policy from init before repeating finish.'
       const old = input(path,step,file=>readFileSync(file,'utf8'))
       if (old.startsWith(marker)) {
+        const withoutPayee = policy=>policy.replace(/^pay_to = "[^"\n]*"$/m,'pay_to = ""')
+        if (withoutPayee(old)!==withoutPayee(text)) {
+          throw Error('Your edits would be lost. Move '+path+' aside, then repeat finish.')
+        }
         const payee = old.match(/^pay_to = "(utest1[a-z0-9]+)"$/m)?.[1]
         if (payee) previous.set(payee,source)
       } else if (/^\s*(?:\[+\s*)?["']?domains\b/m.test(old)) {
@@ -144,10 +161,10 @@ function finish(dir,rows) {
     for (const path of [shop,till,wallet]) directory(path)
     const mnemonic = shop+'/mnemonic.txt'
     if (stat(mnemonic)) throw Error('Secure '+mnemonic+' outside the shop before repeating finish.')
-    const key = distinct(till+'/wallet.sqlite','Check init and repeat run --once --target-notes 1.',viewingKey)
-    row.address = distinct(shop+'/address.txt','Repeat zenvoyd --dir '+till+' address.',address)
-    row.fund = distinct(wallet+'/fund-address.txt','Repeat zenvoyd --dir '+wallet+' address.',address)
-    files.set(shop+'/merchant.ufvk',key+'\n')
+    const merchant = pair(till,shop+'/address.txt')
+    row.address = merchant.value
+    row.fund = pair(wallet,wallet+'/fund-address.txt').value
+    files.set(shop+'/merchant.ufvk',merchant.key+'\n')
     plan(wallet,shop+'/address.txt',policy(host,row.address,price,true))
     plan(till,wallet+'/fund-address.txt',policy(agent+'.test',row.fund,1000000))
   }
@@ -163,12 +180,16 @@ function finish(dir,rows) {
     print('zenvoyd --dir '+path+' policy-accept --sha256 <the digest it printed>')
   }
   print('Fund these testnet addresses.')
-  for (const {agent,fund} of rows) print(agent+' '+fund)
+  for (const {agent,fund,minimum} of rows) print(agent+' '+fund+' at least '+minimum+' zats')
   for (const [i,{shop,host,ip,price}] of rows.entries()) {
     const other = rows[(i+1)%rows.length].address
     print(`zenvoy-demo-merchant --dir ${shop} serve --listen ${ip}:443 --host ${host} --price ${price} --rogue-pay-to ${other}`)
   }
-  for (const {wallet,shop} of rows) print(`zenvoyd --dir ${wallet} run --max-wait 120 --extra-root-ca ${shop}/ca.pem`)
+  for (const {wallet,shop,note} of rows) {
+    print(`zenvoyd --dir ${wallet} run --max-wait 120 --extra-root-ca ${shop}/ca.pem --min-note-zats ${note}`)
+  }
+  for (const {wallet,note} of rows) print(`zenvoyd --dir ${wallet} status --min-note-zats ${note}`)
+  print('After 10 confirmations (about 4 minutes), the agent splits received coins once, so wait until status shows 4 spendable notes.')
   print(`node lab.mjs settings ${dir} <run number> <news balance> <data balance> <support balance>`)
 }
 
@@ -179,6 +200,9 @@ function writeSettings(dir,rows,args) {
   wallets.push({name:'person',balance:0})
   if (balances.length!==rows.length || args.some(s=>!/^\d+$/.test(s)) || !validHeader({run,wallets})) {
     throw Error('Give a positive run number and three nonnegative integer balances in zats.')
+  }
+  for (const [i,{agent,note}] of rows.entries()) {
+    if (balances[i]<4*note) throw Error(agent+' needs at least '+4*note+' spendable zats.')
   }
   const agents = {}
   for (const {agent,site,host,item,price,wallet,path,expectRefusal} of rows) {
@@ -205,7 +229,11 @@ function main([command,path,...args]) {
   }
   const dir = resolve(path)
   directory(dir,command==='create')
-  const rows = shops.map(r=>({...r,till:dir+'/tills/'+r.site,shop:dir+'/shops/'+r.site,wallet:dir+'/agents/'+r.agent}))
+  const rows = shops.map(r=>{
+    const note = r.price+fee
+    return {...r,note,minimum:4*note+20000,
+      till:dir+'/tills/'+r.site,shop:dir+'/shops/'+r.site,wallet:dir+'/agents/'+r.agent}
+  })
   if (command==='create' && !args.length) return create(dir,rows)
   if (command==='finish' && !args.length) return finish(dir,rows)
   if (command==='settings') return writeSettings(dir+'/runs',rows,args)

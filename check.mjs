@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {openSync, closeSync, chmodSync, mkdirSync, symlinkSync, statSync, lstatSync, existsSync,
+import {openSync, closeSync, chmodSync, mkdirSync, linkSync, symlinkSync, statSync, lstatSync, existsSync,
   readFileSync, writeFileSync, appendFileSync, readdirSync, mkdtempSync, renameSync, rmSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {relative, resolve} from 'node:path'
@@ -1004,6 +1004,8 @@ const success = (amount_zats=7,id=txid)=>({ok:true,result:{status:200,payment:{a
 const denial = (code,extra)=>({ok:false,error:{code,...extra}})
 const free = {ok:true,result:{payment:null}}
 const purchaseUrl = call=>JSON.parse(call.request).params.url
+const orderId = call=>new URL(purchaseUrl(call)).searchParams.get('zenvoy_order')
+const orderField = call=>' zenvoy_order='+orderId(call)
 const pending = denial('not_accepted',{txid,retryable:true})
 const flush = ()=>new Promise(resolve=>setImmediate(resolve))
 
@@ -1233,17 +1235,17 @@ await agentCheck('daemon-codes',async ({dir,config,limits,start,calls,lines,cloc
   }
 },['agent.mjs', "!pending && (code", "(code"])
 
-check('empty-report-warning',fault=>{
+check('incomplete-report-warning',fault=>{
   const section = read('README.md').split('run<N>.report.txt')[1]?.split('\n#')[0] ?? ''
   const text = fault ? section.replace('may be paid','was not paid') : section
-  assert.ok(text.includes('An empty report means the runner was killed or could not write it. Every `request` in the feed without a later `paid` or `refused` may be paid.'))
+  assert.ok(text.includes('A report without the totals line is incomplete. Every `request` in the feed without a later `paid` or `refused` may be paid.'))
 })
 
-await agentCheck('private-report',async ({start,limits,dir,add,lines,config,until})=>{
+await agentCheck('private-report',async ({start,limits,dir,add,lines,config,until,calls,feed})=>{
   add(1)
   limits.purchases = 2
   config.retryWindowSeconds = 1
-  const done = start((send,n)=>send(n===1 ? {} : pending))
+  const done = start((send,n)=>send(n===1 ? undefined : pending))
   await flush()
   await until(1000)
   await done
@@ -1251,9 +1253,12 @@ await agentCheck('private-report',async ({start,limits,dir,add,lines,config,unti
   assert.ok(existsSync(path))
   assert.equal(statSync(path).mode & 0o777,0o600)
   assert.deepEqual(lines.slice(1),[
-    'Stopping on purchase limit','news-agent order=1 unknown','data-agent order=2 unresolved txid='+txid,lines.at(-1)
+    'Stopping on purchase limit','news-agent order=1 unknown'+orderField(calls[0]),
+    'data-agent order=2 unresolved txid='+txid+orderField(calls[1]),lines.at(-1)
   ])
   assert.equal(readFileSync(path,'utf8'),lines.slice(1).join('\n')+'\n')
+  const publicText = readFileSync(feed,'utf8')
+  for (const call of calls) assert.ok(orderId(call) && !publicText.includes(orderId(call)))
 },['run.mjs',"'.report.txt'","'.wrong'"])
 
 await agentCheck('report-failure-after-stop',async ({start,limits,lines,dir})=>{
@@ -1395,7 +1400,7 @@ for (const [name,cause] of [['file','stopFile'],['limit','purchase limit']]) {
   },['run.mjs',"signal === 'SIGINT'","signal === 'SIGTERM'"])
 }
 
-await agentCheck('second-signal',async ({start,signals,clock,lines,stopFile})=>{
+await agentCheck('second-signal',async ({start,signals,clock,lines,stopFile,calls})=>{
   const done = start(()=>{})
   await flush()
   signals.emit('SIGHUP')
@@ -1406,7 +1411,7 @@ await agentCheck('second-signal',async ({start,signals,clock,lines,stopFile})=>{
   await flush()
   assert.ok(!clock.scheduled)
   assert.equal((await done).unknown,1)
-  assert.deepEqual(lines.slice(0,-1),['Stop file '+stopFile,'Stopping on SIGHUP','news-agent order=1 unknown'])
+  assert.deepEqual(lines.slice(0,-1),['Stop file '+stopFile,'Stopping on SIGHUP','news-agent order=1 unknown'+orderField(calls[0])])
 },['run.mjs', ",'SIGHUP'", ''])
 
 await agentCheck('second-term',async ({start,signals,clock})=>{
@@ -1446,6 +1451,21 @@ await agentCheck('not-sent',async ({start,limits,calls,steps,until})=>{
   assert.deepEqual(steps().map(e=>e.what),['request','request','paid','delivered'])
 },['agent.mjs',"code === 'payment_failed'","false"])
 
+for (const [code,count] of [['busy',5],['fetch_failed',5],['invalid_request',2],['private-code',1]]) {
+  await agentCheck('stop-'+code,async ({start,until,dir,lines,calls})=>{
+    const done = start(send=>send(denial(code)))
+    await flush()
+    for (let i=1;i<count;i++) await until(i*1000)
+    await done
+    const report = readFileSync(dir+'/run7.report.txt','utf8')
+    const reason = 'news-agent stopped on '+(code==='private-code'?'unrecognised code':code)
+    assert.equal(calls.length,count)
+    assert.doesNotMatch(report+lines.join('\n'),/private-code/)
+    assert.ok(report.includes(reason),report)
+    assert.ok(lines.includes(reason))
+  },['agent.mjs',"run.report(who+' stopped on '","run.print(who+' stopped on '"])
+}
+
 await agentCheck('temporary-errors',async ({add,start,plans,limits,calls,until})=>{
   add(1)
   limits.purchases = 18
@@ -1462,7 +1482,7 @@ await agentCheck('temporary-errors',async ({add,start,plans,limits,calls,until})
   assert.equal((await done).purchases,18)
 },['agent.mjs', 'busy === 5', 'busy === 2'])
 
-await agentCheck('expected-code',async ({start,plans,lines,until,dir})=>{
+await agentCheck('expected-code',async ({start,plans,lines,until,dir,calls})=>{
   plans[agents[0]].purchases[0].expectRefusal = 'price_not_allowed'
   const replies = [denial('price_not_allowed'),denial('payee_mismatch'),free,denial('new_code',{message:'private'})]
   const done = start((send,n)=>send(replies[n-1]))
@@ -1471,7 +1491,7 @@ await agentCheck('expected-code',async ({start,plans,lines,until,dir})=>{
   const counts = await done
   assert.deepEqual([counts.mismatched,counts.refusals,counts.unknown],[3,2,1])
   assert.deepEqual(lines.slice(1,-1),['news-agent order=2 mismatched','news-agent order=3 mismatched',
-    'news-agent order=4 unknown mismatched'])
+    'news-agent order=4 unknown mismatched'+orderField(calls[3]),'news-agent stopped on unrecognised code'])
   assert.equal(readFileSync(dir+'/run7.report.txt','utf8'),lines.slice(1).join('\n')+'\n')
 },['agent.mjs', 'refusal !== expectRefusal', '!refusal'])
 
@@ -1742,7 +1762,31 @@ await agentCheck('pending-outcome',async ({start,add,until,calls,dir},fault)=>{
   for (const {error} of answers.slice(0,3)) assert.ok(report.includes('txid='+error.txid))
 })
 
-await agentCheck('changed-txid',async ({start,clock,steps,limits,lines,dir})=>{
+for (const [name,reply,rule] of [
+  ['invalid-id',success(7,''),'!validTxid(txid)) return unknown(pending)'],
+  ['unknown-code',denial('private-code'),'!noPayment.has(code)) return unknown(pending)']
+]) {
+  await agentCheck('pending-'+name,async ({start,until,dir})=>{
+    const done = start((send,n)=>send(n===1 ? pending : reply))
+    await flush()
+    await until(1000)
+    assert.equal((await done).unknown,1)
+    const report = readFileSync(dir+'/run7.report.txt','utf8')
+    assert.ok(report.includes('unknown txid='+txid))
+  },['agent.mjs',rule,rule.replace('unknown(pending)','unknown()')])
+}
+
+await agentCheck('invalid-changed-id',async ({start,clock,dir,lines})=>{
+  const done = start((send,n)=>send(n===1 ? pending : success(7,'private-changed-id')))
+  await flush()
+  clock.until(1000)
+  await assert.rejects(done,/transaction id/)
+  const report = readFileSync(dir+'/run7.report.txt','utf8')
+  assert.ok(report.includes('unresolved txid='+txid))
+  assert.doesNotMatch(report+lines.join('\n'),/private-changed-id|changed=/)
+},['agent.mjs','validTxid(changed)','changed'])
+
+await agentCheck('changed-txid',async ({start,clock,steps,limits,lines,dir,calls})=>{
   limits.purchases = 1
   const changed = 'cd'.repeat(32)
   const done = start((send,n)=>send(n===1?pending:success(7,changed)))
@@ -1751,7 +1795,7 @@ await agentCheck('changed-txid',async ({start,clock,steps,limits,lines,dir})=>{
   await assert.rejects(done,/transaction id/)
   assert.match(lines.at(-1),/counted=24$/)
   assert.ok(!steps().some(e=>e.what==='paid'))
-  const detail = 'news-agent order=1 unresolved txid='+txid+' changed='+changed
+  const detail = 'news-agent order=1 unresolved txid='+txid+' changed='+changed+orderField(calls[0])
   assert.ok(lines.includes(detail))
   assert.ok(readFileSync(dir+'/run7.report.txt','utf8').includes(detail))
 },['agent.mjs','unresolved(pending,txid)','unresolved(pending,pending)'])
@@ -1786,7 +1830,7 @@ await agentCheck('pending-payment',async ({start,until,calls,steps,limits},fault
   assert.deepEqual(steps().map(e=>e.what),['request','paid','delivered'])
 })
 
-await agentCheck('payment-drain',async ({start,signals,until,steps,lines,clock})=>{
+await agentCheck('payment-drain',async ({start,signals,until,steps,lines,clock,calls})=>{
   const done = start((send,n)=>{ if (n===1) send(pending) })
   await flush()
   signals.emit('SIGTERM')
@@ -1798,17 +1842,17 @@ await agentCheck('payment-drain',async ({start,signals,until,steps,lines,clock})
   const counts = await done
   assert.deepEqual(steps().map(e=>e.what),['request'])
   assert.equal(counts.unresolved,1)
-  assert.equal(lines.at(-2),'news-agent order=1 unresolved txid='+txid)
+  assert.equal(lines.at(-2),'news-agent order=1 unresolved txid='+txid+orderField(calls[0]))
   assert.match(lines.at(-1),/zats=0 counted=12$/)
 },['run.mjs', '400000', '400001'])
 
-await agentCheck('duplicate-pending',async ({start,add,limits,until,lines})=>{
+await agentCheck('duplicate-pending',async ({start,add,limits,until,lines,calls})=>{
   add(1)
   limits.purchases = 2
   const done = start((send,n)=>send(n===1 ? success() : n===2 ? pending : free))
   const check = assert.rejects(done,/already counted/)
   await Promise.all([check,flush().then(()=>until(1000))])
-  assert.ok(lines.includes('data-agent order=2 unresolved txid='+txid))
+  assert.ok(lines.includes('data-agent order=2 unresolved txid='+txid+orderField(calls[1])))
 },['agent.mjs', 'run.payments.has(txid)', 'payment && run.payments.has(txid)'])
 
 await agentCheck('repeated-txid',async ({limits,start,steps,clock},fault)=>{
@@ -1874,7 +1918,7 @@ await agentCheck('unmapped-code',async ({add,start,steps,lines,until,calls},faul
   const counts = await done
   assert.deepEqual(steps().filter(e=>e.what==='refused').map(e=>e.reason),['ExceedsPerCall','PayToMismatch'])
   assert.deepEqual([counts.unmapped,counts.refusals,counts.counted],[3,2,0])
-  assert.deepEqual(lines.slice(1,-1),['busy','response_too_large','invalid_request'])
+  assert.deepEqual(lines.slice(1,-1),['busy','response_too_large','invalid_request','news-agent stopped on invalid_request'])
 })
 
 await agentCheck('unexpected-payment',async ({plans,limits,start,calls,steps,lines},fault)=>{
@@ -1938,13 +1982,21 @@ await agentCheck('agent-privacy',async ({add,start,feed,lines,until},fault)=>{
   assert.doesNotMatch(readFileSync(feed,'utf8')+lines.join('\n'),/private/)
 })
 
-function labCheck(name,test) {
+function labCheck(name,test,mutation) {
   check('lab-'+name,fault=>{
-    const root = mkdtempSync(resolve('.lab-')), dir = root+'/demo'
+    const root = mkdtempSync('/tmp/lab-'), dir = root+'/demo'
+    let script = 'lab.mjs'
+    function replaceRule(from,to) {
+      const source = read(script).replace("'./events.mjs'",JSON.stringify(resolve('events.mjs')))
+      if (!source.includes(from)) throw Error('Missing fault target in '+script)
+      mkdirSync(root+'/script',{recursive:true})
+      script = root+'/script/lab.mjs'
+      writeFileSync(script,source.replace(from,to))
+    }
     function lab(command,path=dir,...args) {
       const out = openSync(root+'/out','w'), err = openSync(root+'/err','w')
       try {
-        const {status,error} = spawnSync(process.execPath,['lab.mjs',command,path,...args],{stdio:['ignore',out,err]})
+        const {status,error} = spawnSync(process.execPath,[script,command,path,...args],{stdio:['ignore',out,err]})
         assert.ifError(error)
         const stdout = readFileSync(root+'/out','utf8'), stderr = readFileSync(root+'/err','utf8')
         assert.doesNotMatch(stdout+stderr,/uview|privatekey|mainnet|--tor/i)
@@ -1956,8 +2008,10 @@ function labCheck(name,test) {
       assert.equal(status,0,stderr)
       return stdout.trimEnd().split('\n')
     }
-    try { test({dir,lab,ok},fault) }
-    finally { rmSync(root,{recursive:true}) }
+    try {
+      if (fault && mutation) replaceRule(...mutation)
+      test({dir,lab,ok,replaceRule},fault)
+    } finally { rmSync(root,{recursive:true}) }
   })
 }
 
@@ -1987,6 +2041,26 @@ labCheck('create',({dir,ok},fault)=>{
   assert.ok(!files.has('lab.mjs'))
 })
 
+labCheck('checkout',({dir,lab},fault)=>{
+  const root = mkdtempSync(resolve('.lab-'))
+  try {
+    const result = lab('create',fault ? dir : root+'/demo')
+    assert.equal(result.status,1)
+    assert.match(result.stderr,/checkout/)
+    assert.deepEqual(readdirSync(root),[])
+  } finally { rmSync(root,{recursive:true}) }
+})
+
+labCheck('socket-length',({dir,lab,ok},fault)=>{
+  const longest = '/agents/support-agent/zenvoyd.sock'
+  const limit = dir.padEnd(107-longest.length,'x')
+  const result = lab('create',fault ? dir : limit+'x')
+  assert.equal(result.status,1)
+  assert.match(result.stderr,/107 bytes/)
+  assert.ok(!existsSync(limit+'x'))
+  ok('create',limit)
+})
+
 labCheck('paths',({dir,lab,ok},fault)=>{
   for (const path of [relative('.',dir),dir+' space',dir+';bad',dir+'\n']) {
     const result = lab('create',fault ? dir : path)
@@ -2003,16 +2077,34 @@ labCheck('paths',({dir,lab,ok},fault)=>{
   assert.ok(existsSync(dir+'/runs'))
 })
 
+for (const part of ['mainnet','--tor']) {
+  labCheck('path-'+part,({dir,lab})=>{
+    const path = dir+'/'+part
+    assert.equal(lab('create',path).status,1)
+    assert.ok(!existsSync(path))
+  },['|'+part,''])
+}
+
+labCheck('parent',({dir,lab})=>{
+  mkdirSync(dir)
+  symlinkSync(dir,dir+'-link')
+  assert.equal(lab('create',dir+'-link/child').status,1)
+  assert.deepEqual(readdirSync(dir),[])
+},['directory(dirname(path),missing)',''])
+
 function fakeLab({dir,ok}) {
   ok('create')
   return shops.map((site,i)=>{
     const shop = dir+'/shops/'+site, wallet = dir+'/agents/'+agents[i], till = dir+'/tills/'+site
     const db = till+'/wallet.sqlite', key = 'uviewtest1privatekey'+i
     const address = 'utest1shop'+i, fund = 'utest1agent'+i
-    const sql = new DatabaseSync(db)
-    sql.exec('CREATE TABLE accounts(ufvk TEXT)')
-    sql.prepare('INSERT INTO accounts VALUES (?)').run(key)
-    sql.close()
+    for (const [path,ufvk,value] of [[till,key,address],[wallet,'uviewtest1agent'+i,fund]]) {
+      const sql = new DatabaseSync(path+'/wallet.sqlite')
+      sql.exec('CREATE TABLE accounts(ufvk TEXT); CREATE TABLE addresses(address TEXT)')
+      sql.prepare('INSERT INTO accounts VALUES (?)').run(ufvk)
+      sql.prepare('INSERT INTO addresses VALUES (?), (?)').run(value,value+'new')
+      sql.close()
+    }
     for (const path of [wallet,till]) writeFileSync(path+'/policy.toml','network = "testnet"\n')
     writeFileSync(shop+'/address.txt',address+'\n')
     writeFileSync(wallet+'/fund-address.txt',' '+fund+'\n')
@@ -2020,6 +2112,26 @@ function fakeLab({dir,ok}) {
     return {shop,wallet,till,db,key,address,fund}
   })
 }
+
+const minimums = [320000,200000,440000]
+// The split into 4 notes pays a fee, so the balance left is below the amount sent.
+const spendable = [300000,180000,420000]
+labCheck('funding',(ctx,fault)=>{
+  const rows = fakeLab(ctx), lines = ctx.ok('finish')
+  const start = lines.indexOf('Fund these testnet addresses.')
+  assert.ok(start>=0)
+  if (fault) lines.splice(start+1,1)
+  const runs = [], statuses = []
+  for (const [i,{wallet,shop,fund}] of rows.entries()) {
+    const size = [75000,45000,105000][i]
+    assert.equal(lines[start+i+1],agents[i]+' '+fund+' at least '+minimums[i]+' zats')
+    runs.push(lines.indexOf(`zenvoyd --dir ${wallet} run --max-wait 120 --extra-root-ca ${shop}/ca.pem --min-note-zats ${size}`))
+    statuses.push(lines.indexOf(`zenvoyd --dir ${wallet} status --min-note-zats ${size}`))
+  }
+  assert.ok(Math.min(...runs)>start+3)
+  assert.ok(Math.min(...statuses)>Math.max(...runs))
+  assert.match(lines.at(-2),/10 confirmations.*about 4 minutes.*split.*once.*4 spendable notes/)
+})
 
 labCheck('finish',(ctx,fault)=>{
   const rows = fakeLab(ctx), lines = ctx.ok('finish')
@@ -2047,9 +2159,7 @@ labCheck('finish',(ctx,fault)=>{
       assert.equal(policy.match(/\[domains/g).length,1)
       assert.equal(policy.includes('allow_private_addresses = true'),agent)
     }
-    assert.ok(lines.some(line=>line.includes(fund)))
     assert.ok(lines.includes(`zenvoy-demo-merchant --dir ${shop} serve --listen 127.0.0.${11+i}:443 --host ${host} --price ${price} --rogue-pay-to ${rows[(i+1)%3].address}`))
-    assert.ok(lines.includes(`zenvoyd --dir ${wallet} run --max-wait 120 --extra-root-ca ${shop}/ca.pem`))
   }
   assert.ok(lines.at(-1).startsWith('node lab.mjs settings '+ctx.dir+' '))
   assert.deepEqual(ctx.ok('finish'),lines)
@@ -2061,7 +2171,7 @@ function refuseFinish(name,file,change,step,repeat=false) {
   labCheck(name,(ctx,fault)=>{
     const rows = fakeLab(ctx)
     if (repeat) ctx.ok('finish')
-    const path = file(rows.at(-1))
+    const path = file(rows.at(-1),rows)
     const restore = !fault && change(path,rows)
     function snapshot() {
       return readdirSync(ctx.dir,{recursive:true}).sort().map(name=>{
@@ -2076,6 +2186,7 @@ function refuseFinish(name,file,change,step,repeat=false) {
       assert.equal(stdout,'')
       assert.ok(stderr.includes(path),stderr)
       assert.match(stderr,step)
+      assert.doesNotMatch(stderr,/utest1/)
       assert.deepEqual(snapshot(),before)
     } finally { if (restore) restore() }
   })
@@ -2105,6 +2216,11 @@ refuseFinish('address-link',shopAddress,path=>{
   symlinkSync(path+'.real',path)
 },/zenvoyd.*address/)
 
+refuseFinish('edited-policy',r=>r.wallet+'/policy.toml',path=>{
+  const old = readFileSync(path,'utf8')
+  writeFileSync(path,old.replace(/daily_budget_zats = \d+/, 'daily_budget_zats = 120000\nexpires_at = 1900000000'))
+},/edits would be lost.*move .*aside.*repeat finish/i,true)
+
 refuseFinish('foreign-policy',r=>r.till+'/policy.toml',path=>{
   writeFileSync(path,'network = "testnet"\n  [ domains."other.test" ]\n')
 },/finish/)
@@ -2113,16 +2229,44 @@ refuseFinish('policy-link',r=>r.wallet+'/policy.toml',path=>{
   symlinkSync(path+'.real',path)
 },/finish/)
 refuseFinish('key-link',r=>r.shop+'/merchant.ufvk',path=>symlinkSync('missing',path),/finish/)
-refuseFinish('swap-address',shopAddress,(path,rows)=>{
-  writeFileSync(path,rows[0].address)
-  writeFileSync(shopAddress(rows[0]),rows.at(-1).address)
-},/zenvoyd.*address/,true)
+const fundAddress = r=>r.wallet+'/fund-address.txt'
+for (const repeat of [false,true]) {
+  refuseFinish(repeat?'swap-address':'first-swap',(_,rows)=>shopAddress(rows[1]),(path,rows)=>{
+    writeFileSync(shopAddress(rows[2]),rows[1].address)
+    writeFileSync(path,rows[2].address)
+  },/zenvoyd.*tills.*address/,repeat)
+}
+refuseFinish('swap-till-agent',shopAddress,(path,rows)=>{
+  writeFileSync(path,rows[2].fund)
+  writeFileSync(fundAddress(rows[2]),rows[2].address)
+},/zenvoyd.*tills.*address/)
+refuseFinish('shared-wallet',fundAddress,(path,rows)=>{
+  writeFileSync(path,rows[0].fund+'new')
+},/zenvoyd.*agents.*address/)
+refuseFinish('unknown-address',shopAddress,path=>writeFileSync(path,'utest1lost'),/zenvoyd.*tills.*address/)
+refuseFinish('missing-addresses',fundAddress,(path,rows)=>{
+  const db = new DatabaseSync(rows[2].wallet+'/wallet.sqlite')
+  db.exec('DROP TABLE addresses')
+  db.close()
+},/zenvoyd.*agents.*address/)
+
+labCheck('new-address',(ctx,fault)=>{
+  const [row] = fakeLab(ctx)
+  ctx.ok('finish')
+  for (const [file,value] of [[shopAddress,row.address],[fundAddress,row.fund]]) {
+    writeFileSync(file(row),fault ? value : value+'new')
+  }
+  ctx.ok('finish')
+  for (const [dir,value] of [[row.wallet,row.address],[row.till,row.fund]]) {
+    assert.ok(readFileSync(dir+'/policy.toml','utf8').includes('pay_to = "'+value+'new"'))
+  }
+})
 
 labCheck('settings',(ctx,fault)=>{
   const {dir,ok} = ctx
   const rows = fakeLab(ctx)
   ok('finish')
-  const lines = ok('settings',dir,'9','120000','0','80000')
+  const lines = ok('settings',dir,'9',...spendable)
   const file = dir+'/runs/settings9.json'
   assert.equal(statSync(file).mode & 0o777,0o600)
   const actual = settings(file)
@@ -2139,7 +2283,7 @@ labCheck('settings',(ctx,fault)=>{
   assert.deepEqual(actual,{
     run:9,network:'testnet',feed:dir+'/runs/run9.jsonl',stopFile:dir+'/runs/STOP',
     maxFeeZats:25000,pauseSeconds:30,retryWindowSeconds:60,limits:{zats:1000000,purchases:12,minutes:30},
-    wallets:[...agents,'person'].map((name,i)=>({name,balance:[120000,0,80000,0][i]})),agents:agentsPlan
+    wallets:[...agents,'person'].map((name,i)=>({name,balance:[...spendable,0][i]})),agents:agentsPlan
   })
   assert.ok(lines.includes('node run.mjs '+file))
   assert.ok(lines.some(line=>line.includes('Ctrl+C') && line.includes(actual.stopFile)))
@@ -2149,19 +2293,66 @@ labCheck('existing-settings',({dir,ok,lab},fault)=>{
   ok('create')
   const file = dir+'/runs/settings4.json'
   if (!fault) writeFileSync(file,'keep')
-  const {status,stderr} = lab('settings',dir,4,5,6,7)
+  const {status,stderr} = lab('settings',dir,4,...minimums)
   assert.equal(status,1)
   assert.ok(stderr.includes(file))
   assert.equal(readFileSync(file,'utf8'),'keep')
 })
 
+for (const [i,agent] of agents.entries()) {
+  labCheck('minimum-'+agent,({dir,ok,lab},fault)=>{
+    ok('create')
+    const balances = [...spendable]
+    if (!fault) balances[i]--
+    const {status,stderr} = lab('settings',dir,1,...balances)
+    assert.equal(status,1)
+    assert.ok(stderr.includes(agent) && stderr.includes(String(spendable[i])),stderr)
+    assert.deepEqual(readdirSync(dir+'/runs'),[])
+  })
+}
+
 labCheck('numbers',({dir,ok,lab},fault)=>{
   ok('create')
-  for (const args of [[0,1,2,3],[1,1,2],[1,1,-1,3],[1,1,2,'1.5'],[1,'1e3',2,3],[1,1,2,2100000000000001]]) {
-    assert.equal(lab('settings',dir,...(fault?[1,1,2,3]:args)).status,1)
+  for (const args of [[0,...minimums],[1,320000,200000],[1,320000,-1,440000],[1,320000,200000,'440000.5'],
+    [1,'4e5',200000,440000],[1,320000,200000,2100000000000001]]) {
+    assert.equal(lab('settings',dir,...(fault?[1,...minimums]:args)).status,1)
     assert.deepEqual(readdirSync(dir+'/runs'),[])
   }
 })
+
+labCheck('extra-argument',({dir,lab,ok})=>{
+  ok('create')
+  assert.equal(lab('settings',dir,1,...minimums,1).status,1)
+  assert.deepEqual(readdirSync(dir+'/runs'),[])
+},['balances.length!==rows.length || ',''])
+
+labCheck('hard-link',ctx=>{
+  const [row] = fakeLab(ctx)
+  linkSync(shopAddress(row),ctx.dir+'/alias')
+  const result = ctx.lab('finish')
+  assert.equal(result.status,1)
+  assert.ok(result.stderr.includes(shopAddress(row)))
+},[' && info.nlink===1',''])
+
+labCheck('live-wal',ctx=>{
+  const [row] = fakeLab(ctx)
+  const db = new DatabaseSync(row.db)
+  try {
+    db.exec("PRAGMA journal_mode=WAL; UPDATE accounts SET ufvk='uviewtest1new'; INSERT INTO addresses VALUES ('utest1live')")
+    writeFileSync(shopAddress(row),'utest1live')
+    ctx.ok('finish')
+    assert.equal(readFileSync(row.shop+'/merchant.ufvk','utf8'),'uviewtest1new\n')
+  } finally { db.close() }
+},['wal?.size || journal?.size','false'])
+
+labCheck('failed-write',ctx=>{
+  fakeLab(ctx)
+  ctx.replaceRule('writeFileSync(stage+', "if (i===1) throw Error('full')\n      writeFileSync(stage+")
+  const result = ctx.lab('finish')
+  assert.equal(result.status,1)
+  assert.match(result.stderr,/Cannot write/)
+  assert.ok(!readdirSync(ctx.dir).some(name=>name.startsWith('.finish-')))
+},['if (stage) rmSync','if (false) rmSync'])
 
 refuseFinish('wal',r=>r.db,path=>{
   const db = new DatabaseSync(path)
