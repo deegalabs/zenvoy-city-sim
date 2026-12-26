@@ -2647,6 +2647,20 @@ async function checkPage() {
       assert.throws(()=>send({...header,source:fault?'live':'unknown'}),/source/)
       assert.equal(get('#label').textContent,labels.recording)
     })
+    fileCheck('page-reconnect',(fault,path)=>{
+      const label = get('#notice'), said = 'Reconnected. A new run has started.'
+      const reopen = (source,session) => {
+        label.textContent = ''
+        stream.onmessage({data:JSON.stringify({...header,source,session})})
+        return label.textContent
+      }
+      for (const source of ['sample','recording']) {
+        reopen(source,source)
+        assert.equal(reopen(source,source+'-again'),fault ? '' : said)
+      }
+      reopen('live','live')
+      assert.equal(reopen('live','live-again'),'')
+    })
     fileCheck('live-stopped',(fault,path,clock)=>{
       const source = live(path,clock), run = source.open(send)
       assert.deepEqual(visible(),[])

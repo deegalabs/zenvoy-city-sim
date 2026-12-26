@@ -154,6 +154,8 @@ Open `http://127.0.0.1:3000/` to use the button. The page at `localhost` is read
 
 Confirming asks the reader to create the stop file. Removing it before the runner checks again (up to 20 seconds) cancels the stop. Wait for `Stopping on stopFile` in the runner's terminal. You can also create the file by hand or press Ctrl+C once in that terminal to stop without a file.
 
+The reader does not start with `STOP_FILE` while that file exists. To restart it during a stop, wait for `Stopping on stopFile`, then start it without `STOP_FILE`.
+
 The runner stops placing new orders and follows payments already sent. An order already handed to a payment service may still be paid.
 
 ## Prepare a testnet lab

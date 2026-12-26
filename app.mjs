@@ -255,7 +255,7 @@ function message(e) {
   if (!e.what || 'source' in e) {
     const next = newRun(e)
     const changed = state?.run !== next.run
-    const reconnect = state && e.session !== session && changed
+    const reconnect = state && e.session !== session && (next.source !== 'live' || changed)
     session = e.session
     pending = []
     actions.reset()
