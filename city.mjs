@@ -1,4 +1,4 @@
-import {agents, shops, names, items, rules, piece, advance, confirmationText} from './model.mjs'
+import {agents, shops, names, items, rules, piece, advance, confirmationText, blockEvent} from './model.mjs'
 
 const people = [...agents,'person']
 const wallet = owner => 'wallet-' + owner
@@ -340,17 +340,14 @@ export function city(root, select) {
       if (e.what === 'block') {
         block = e.block
         pulseEnd = now + 2000
-        showWaiting()
       }
       if (e.what === 'confirmation' && e.count === e.required) {
         confirmed = confirmationText(e)
         confirmedEnd = now + 3000
       }
-      if (pending && ['paid','underpaid','confirmation','payout'].includes(e.what)) {
-        waiting = pending
-        showWaiting()
-      }
-      if (e.what === 'block' || e.what === 'confirmation') {
+      if (pending) waiting = pending
+      showWaiting()
+      if (blockEvent(e)) {
         paint()
         if (playing && active() && !frame) frame = requestAnimationFrame(animate)
         return

@@ -1,3 +1,4 @@
+import {blockEvent} from './model.mjs'
 import {feedFile, timer} from './feed-file.mjs'
 
 export function recording(path) {
@@ -10,6 +11,7 @@ export function recording(path) {
     if (event.what !== 'heartbeat') steps.push({...event, run:meta.run, seq:steps.length+1})
   })
   if (!meta) throw Error('Recording needs a complete, valid FEED_FILE header')
+  meta.hasBlocks = steps.some(blockEvent)
   return {
     name:'recording', dropped:file.dropped,
     open(send, clock = timer) {
