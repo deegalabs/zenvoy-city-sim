@@ -1,6 +1,6 @@
 # Security
 
-This repository holds the Zenvoy simulator. The published page shows sample data only. The local runner can spend testnet coins through a Zenvoy402 daemon and refuses mainnet; it holds no key. It has not been audited by a third party.
+This repository holds the Zenvoy simulator. The published page shows sample data only. The local runner can spend testnet coins through a Zenvoy402 daemon and refuses mainnet; it holds no spending key. It has not been audited by a third party.
 
 ## Reporting a vulnerability
 

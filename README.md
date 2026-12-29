@@ -182,4 +182,4 @@ Testnet only. Not audited by a third party. Zenvoy402 and ZenvoyPay have not run
 
 ## Licence
 
-The code and texts are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The Zenvoy and DeegaLabs names, the logo and the artwork are not included.
+The code and texts are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. This does not cover the Zenvoy and DeegaLabs names, the logo or the artwork, including drawings written as SVG in code and the screens in `design/`.
