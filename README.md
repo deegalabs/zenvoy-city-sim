@@ -21,7 +21,7 @@ The balance includes actual fees. The 24-hour limit reserves the maximum fee for
 
 `node build.mjs` writes `dist/`: the same page with the sample day running inside it, so any static host can serve it. The build swaps two modules. `feed-sample.mjs` takes the place of `feed.mjs`, which talks to the server, and `day.mjs` holds the recorded day instead of reading it from disk. Everything else is the same file.
 
-`vercel.json` sets the build and the security headers. The Vercel project is for previews behind a login. A live testnet feed needs a running server and cannot use this version.
+`vercel.json` sets the build and the security headers. The public page at https://zenvoy-simulator.vercel.app shows sample data only. A live testnet feed needs a running server and cannot use this version.
 
 ## Visitor payments
 
@@ -160,7 +160,7 @@ The runner stops placing new orders and follows payments already sent. An order 
 
 ## Prepare a testnet lab
 
-DeegaLabs runs these three demo shops on one machine. Each shop has a till, a small wallet that receives its payments. The shop gets the till's address and viewing key. That key also shows the till's returns. The shops, agents and tills share one OS user. None is isolated from the others. Do not use this lab to demonstrate key isolation.
+In this lab, three demo shops run on one machine. No run with testnet coins has happened yet. Each shop has a till, a small wallet that receives its payments. The shop gets the till's address and viewing key. That key also shows the till's returns. The shops, agents and tills share one OS user. None is isolated from the others. Do not use this lab to demonstrate key isolation.
 
 Use an empty directory outside this checkout. The helper writes files and prints commands. Follow the printed steps between commands. Only run the printed `node run.mjs` command when you are ready to spend testnet coins.
 
@@ -176,4 +176,10 @@ Port 443 needs permission. Use `sudo setcap 'cap_net_bind_service=+ep' <path to 
 
 To return coins, stop the till's daemon if it is running, sync with `zenvoyd --dir <till> run --once --target-notes 1`, then run `zenvoyd --dir <till> send --url https://<agent>.test/ --to <that agent's fund address> --zats <n> --memo "return"`. The till's policy allows only that agent and at most 1,000,000 zats per send. Received coins need 10 confirmations. Leave some zats in the till for the network fee.
 
-Private while in development. No licence has been chosen.
+## Status and security
+
+Testnet only. Not audited by a third party. Zenvoy402 and ZenvoyPay have not run together end to end yet. To report a vulnerability: [SECURITY.md](SECURITY.md).
+
+## Licence
+
+The code and texts are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The Zenvoy and DeegaLabs names, the logo and the artwork are not included.
